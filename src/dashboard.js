@@ -1,6 +1,6 @@
 import './dashboard.css';
 import { SERVICES } from './budget.js';
-import { submissionsCSV, csvCell } from './dashboard-data.js';
+import { submissionsCSV, csvCell, AREA_FILTERS, areaLabel, describeFilters, filtersActive, submissionQuery, filterPlanRows } from './dashboard-data.js';
 import { dashboardDate as date, dashboardDay, shiftDay, dashboardTimestamp, DASHBOARD_TIME_ZONE } from './dashboard-time.js';
 
 const $ = selector => document.querySelector(selector);
@@ -21,6 +21,8 @@ const icons = {
   insight: '<path d="M9 18h6m-6 3h6M8 14a7 7 0 1 1 8 0l-1 2H9l-1-2Z"/>',
   search: '<circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/>',
   plus: '<path d="M12 4v16M4 12h16"/>',
+  filter: '<path d="M3 5h18l-7 8v6l-4 2v-8L3 5Z"/>',
+  alert: '<path d="M12 3 2 20h20L12 3Z"/><path d="M12 10v4m0 3v.5"/>',
 };
 const icon = name => `<svg viewBox="0 0 24 24" aria-hidden="true">${icons[name] || icons.chart}</svg>`;
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -29,7 +31,12 @@ const compactMoney = value => value >= 1e6 ? `$${(value / 1e6).toFixed(2)}M` : v
 const planCount = value => `${number(value)} ${value === 1 ? 'plan' : 'plans'}`;
 const number = value => new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 }).format(value);
 const statusBadge = status => `<span class="badge ${status === 'reviewed' ? 'reviewed' : 'new'}">${status === 'reviewed' ? 'Reviewed' : 'New'}</span>`;
-const state = { user: null, rows: [], summary: null, users: [], feedback: [], feedbackSearch: '', feedbackStatus: 'all', feedbackPage: 1, settings: null, range: null, view: 'overview', search: '', status: 'all', sort: 'recent', page: 1, editing: null, deleting: null, pdfBusy: false, request: 0 };
+// Safeguard indicators carry their meaning in text, not only in color.
+const signalBadges = row => `${row.supersededBy ? ' <span class="badge replaced">Replaced</span>' : ''}${row.networkPlans > 1 ? ` <span class="badge signal">Shared network: ${number(row.networkPlans)} plans</span>` : ''}`;
+const networkText = row => row.networkPlans == null ? 'Network not recorded' : `Plans from this network (all dates, not replaced): ${number(row.networkPlans)}${row.networkPlans > 1 ? ', a shared network' : ''}`;
+// `area` and `unique` are the controls; `filters` is what the API applied to the data on screen.
+const state = { user: null, rows: [], summary: null, signals: null, filters: { area: 'all', unique: false }, area: 'all', unique: false, users: [], feedback: [], feedbackSearch: '', feedbackStatus: 'all', feedbackPage: 1, settings: null, range: null, view: 'overview', search: '', status: 'all', sort: 'recent', page: 1, editing: null, deleting: null, pdfBusy: false, request: 0 };
+const activeRows = () => state.rows.filter(row => !row.supersededBy);
 const views = {
   overview: ['Overview', 'Community overview', 'See how people are shaping their DeLand budget.'],
   submissions: ['Submissions', 'Every plan, in one place', 'Explore the choices behind each community budget submission.'],
@@ -48,6 +55,16 @@ async function api(path, options = {}) {
 }
 function hydrateIcons(root = document) { root.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon); }); }
 function empty(title, description, link = false) { return `<div class="empty-state"><div class="empty-symbol">${icon('inbox')}</div><h3>${title}</h3><p>${description}</p>${link ? '<a class="button secondary small" href="/" target="_blank" rel="noopener noreferrer">View site ↗</a>' : ''}</div>`; }
+function filterStatus() {
+  if (!filtersActive(state.filters)) return '';
+  return `<div class="filter-status" role="note">${icon('filter')}<p><strong>Filtered view.</strong> ${esc(describeFilters(state.filters))} Every count, chart and export on this page uses these filters.</p></div>`;
+}
+function signals() {
+  const g = state.signals;
+  if (!g) return '';
+  const item = (label, value) => `<div><dt>${esc(label)}</dt><dd>${number(value)}</dd></div>`;
+  return `<section class="panel signals-panel" aria-labelledby="signals-title"><div class="panel-header"><div><h2 id="signals-title">Submission signals</h2><p>Every plan in this reporting period, before the location and network filters</p></div></div><div class="panel-body"><div class="signal-groups"><div><h3>Plans by location</h3><dl class="signal-list">${AREA_FILTERS.filter(area => area !== 'all').map(area => item(areaLabel(area), g.areas[area] ?? 0)).join('')}</dl></div><div><h3>Repeat activity</h3><dl class="signal-list">${item('Share a network with another plan', g.sharedNetwork)}${item('Replaced by a newer plan from the same browser', g.superseded)}</dl></div></div><p class="chart-foot">Locations are approximate and come from network addresses, and a shared network can be a household, campus or phone carrier, so these are signals for interpretation, not proof. Location counts leave out replaced plans; plans saved before these safeguards were added count as location unknown.</p></div></section>`;
+}
 function metric(label, value, note, symbol) { return `<article class="metric"><div class="metric-top">${label}<span class="metric-icon">${icon(symbol)}</span></div><div class="metric-value">${value}</div><div class="metric-note">${note}</div></article>`; }
 function metrics() {
   const s = state.summary;
@@ -64,7 +81,7 @@ function trend() {
     buckets.push({ date: new Date(t).toISOString().slice(0, 10), count });
   }
   const max = Math.max(1, ...buckets.map(bucket => bucket.count));
-  return `<section class="panel"><div class="panel-header"><div><h2>Submission activity</h2><p>${group === 7 ? 'Weekly groups starting on the first date' : 'Daily participation'} · Eastern Time</p></div><span class="legend">Submissions</span></div><div class="panel-body">${state.rows.length ? `<div class="trend" role="group" aria-label="Submission counts by ${group === 7 ? 'week' : 'day'}">${buckets.map(bucket => `<div class="trend-column" tabindex="0" aria-label="${date(bucket.date)}${group === 7 ? ', week starting' : ''}: ${bucket.count} submissions"><div class="trend-bar" style="height:${bucket.count / max * 95}%;${bucket.count ? '' : 'background:transparent'}"></div><span class="trend-tip">${date(bucket.date)} · ${bucket.count}</span></div>`).join('')}</div><div class="chart-axis"><span>${date(state.range.from)}</span><span>${number(max)} at peak</span><span>${date(state.range.to)}</span></div><p class="chart-foot">${planCount(state.summary.count)} submitted across this reporting period.</p>` : empty('Your community story starts here', 'New budget submissions will appear in this chart. No submissions in the selected period.')}</div></section>`;
+  return `<section class="panel"><div class="panel-header"><div><h2>Submission activity</h2><p>${group === 7 ? 'Weekly groups starting on the first date' : 'Daily participation'} · Eastern Time</p></div><span class="legend">Submissions</span></div><div class="panel-body">${state.summary.count ? `<div class="trend" role="group" aria-label="Submission counts by ${group === 7 ? 'week' : 'day'}">${buckets.map(bucket => `<div class="trend-column" tabindex="0" aria-label="${date(bucket.date)}${group === 7 ? ', week starting' : ''}: ${bucket.count} submissions"><div class="trend-bar" style="height:${bucket.count / max * 95}%;${bucket.count ? '' : 'background:transparent'}"></div><span class="trend-tip">${date(bucket.date)} · ${bucket.count}</span></div>`).join('')}</div><div class="chart-axis"><span>${date(state.range.from)}</span><span>${number(max)} at peak</span><span>${date(state.range.to)}</span></div><p class="chart-foot">${planCount(state.summary.count)} submitted across this reporting period.</p>` : state.rows.length ? empty('No plans to chart', 'Every plan in this view has been replaced by a newer plan from the same browser.') : empty('Your community story starts here', 'New budget submissions will appear in this chart. No submissions in the selected period.')}</div></section>`;
 }
 function departmentChart() {
   const s = state.summary;
@@ -76,29 +93,32 @@ function insight() {
   return `<div class="insight-banner">${icon('insight')}<p>${s.count ? `<strong>${esc(largest.name)} has the largest average proportional reduction (${number(largest.percent)}%).</strong> This reflects ${planCount(s.count)} submitted in this period, not a representative survey of residents.` : '<strong>A place to listen before you plan.</strong> As submissions arrive, this workspace will show the service trade-offs people select.'}</p></div>`;
 }
 function table(rows) {
-  if (!rows.length) return empty(state.rows.length ? 'No matching submissions' : 'No submissions yet', state.rows.length ? 'Try another search, review status, or date range.' : 'Completed budget plans will appear here after they are submitted.', !state.rows.length);
-  return `<div class="table-wrap"><table><thead><tr><th scope="col">Submission</th><th scope="col">Received · Eastern Time</th><th scope="col">Gap closed</th><th scope="col">Cuts</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>${rows.map(row => `<tr><td><button class="row-open table-id" data-detail="${row.id}" aria-label="View submission ${row.id}">#${row.id.slice(0, 8).toUpperCase()}</button></td><td class="table-date">${date(row.submittedAt, { year: 'numeric' })}<br /><small>${date(row.submittedAt, { hour: '2-digit', minute: '2-digit' }).split(', ').at(-1)}</small></td><td>${compactMoney(row.gapClosed ?? row.reduction)}</td><td>${row.cuts.length}</td><td>${statusBadge(row.status)}</td><td><button class="row-open" data-detail="${row.id}" aria-label="Open submission ${row.id}">View <span aria-hidden="true">↗</span></button>${state.user.role === 'admin' ? ` <button class="row-open danger-text" data-delete-kind="submissions" data-delete-id="${row.id}">Delete</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
+  if (!rows.length) {
+    if (state.rows.length) return empty('No matching submissions', 'Try another search, status, location filter, or date range.');
+    if (filtersActive(state.filters)) return empty('No plans match these filters', 'Choose another location, turn off One plan per network, or try another date range.');
+    return empty('No submissions yet', 'Completed budget plans will appear here after they are submitted.', true);
+  }
+  return `<div class="table-wrap"><table><thead><tr><th scope="col">Submission</th><th scope="col">Received · Eastern Time</th><th scope="col">Location</th><th scope="col">Gap closed</th><th scope="col">Cuts</th><th scope="col">Status</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody>${rows.map(row => `<tr><td><button class="row-open table-id" data-detail="${row.id}" aria-label="View submission ${row.id}">#${row.id.slice(0, 8).toUpperCase()}</button></td><td class="table-date">${date(row.submittedAt, { year: 'numeric' })}<br /><small>${date(row.submittedAt, { hour: '2-digit', minute: '2-digit' }).split(', ').at(-1)}</small></td><td>${esc(areaLabel(row.area))}</td><td>${compactMoney(row.gapClosed ?? row.reduction)}</td><td>${row.cuts.length}</td><td>${statusBadge(row.status)}${signalBadges(row)}</td><td><button class="row-open" data-detail="${row.id}" aria-label="Open submission ${row.id}">View <span aria-hidden="true">↗</span></button>${state.user.role === 'admin' ? ` <button class="row-open danger-text" data-delete-kind="submissions" data-delete-id="${row.id}">Delete</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`;
 }
 function overview() {
-  return `${metrics()}<div class="chart-grid">${trend()}${departmentChart()}</div>${insight()}<section class="panel table-panel"><div class="panel-header"><div><h2>Recent submissions</h2><p>A closer look at the latest community priorities</p></div><a class="subtle-link" href="#submissions">View all submissions →</a></div>${table(state.rows.slice(0, 5))}<div class="table-footer"><span>Showing ${Math.min(5, state.rows.length)} of ${number(state.rows.length)} submissions</span><span>Selected reporting period</span></div></section>`;
+  const active = activeRows();
+  return `${filterStatus()}${metrics()}<div class="chart-grid">${trend()}${departmentChart()}</div>${signals()}${insight()}<section class="panel table-panel"><div class="panel-header"><div><h2>Recent submissions</h2><p>A closer look at the latest community priorities</p></div><a class="subtle-link" href="#submissions">View all submissions →</a></div>${table(active.slice(0, 5))}<div class="table-footer"><span>Showing ${Math.min(5, active.length)} of ${number(active.length)} submissions</span><span>Selected reporting period${filtersActive(state.filters) ? ' and filters' : ''}</span></div></section>`;
 }
-function filteredRows() {
-  const search = state.search.trim().toLowerCase().replace(/^#/, '');
-  return state.rows.filter(row => (state.status === 'all' || state.status === row.status) && (!search || `${row.id} ${row.cuts.map(cut => `${cut.name} ${cut.serviceName}`).join(' ')} ${(row.revenues || []).map(item => item.name).join(' ')}`.toLowerCase().includes(search))).sort((a, b) => state.sort === 'reduction' ? (b.gapClosed ?? b.reduction) - (a.gapClosed ?? a.reduction) : state.sort === 'oldest' ? a.submittedAt.localeCompare(b.submittedAt) : b.submittedAt.localeCompare(a.submittedAt));
-}
+// Replaced plans stay hidden unless the status filter is set to Replaced.
+const filteredRows = () => filterPlanRows(state.rows, state);
 function submissionResults() {
   const rows = filteredRows();
   const pages = Math.max(1, Math.ceil(rows.length / 10));
   state.page = Math.min(state.page, pages);
   const start = (state.page - 1) * 10;
-  return `${table(rows.slice(start, start + 10))}<div class="table-footer"><span>${rows.length ? `${start + 1}–${Math.min(start + 10, rows.length)} of ${number(rows.length)}` : '0'} submissions</span><div class="pagination"><button class="icon-button" data-page="-1" aria-label="Previous page" ${state.page === 1 ? 'disabled' : ''}>←</button><span>${state.page} / ${pages}</span><button class="icon-button" data-page="1" aria-label="Next page" ${state.page >= pages ? 'disabled' : ''}>→</button></div></div>`;
+  return `${table(rows.slice(start, start + 10))}<div class="table-footer"><span>${rows.length ? `${start + 1}–${Math.min(start + 10, rows.length)} of ${number(rows.length)}` : '0'} ${state.status === 'replaced' ? (rows.length === 1 ? 'replaced plan' : 'replaced plans') : 'submissions'}</span><div class="pagination"><button class="icon-button" data-page="-1" aria-label="Previous page" ${state.page === 1 ? 'disabled' : ''}>←</button><span>${state.page} / ${pages}</span><button class="icon-button" data-page="1" aria-label="Next page" ${state.page >= pages ? 'disabled' : ''}>→</button></div></div>`;
 }
 function submissions() {
-  return `<section class="panel"><div class="table-filters"><label class="search-field">${icon('search')}<span class="sr-only">Search submissions</span><input id="submission-search" placeholder="Search by ID, service, or revenue option…" value="${esc(state.search)}" /></label><label class="sr-only" for="status-filter">Review status</label><select id="status-filter"><option value="all">All statuses</option><option value="new" ${state.status === 'new' ? 'selected' : ''}>New</option><option value="reviewed" ${state.status === 'reviewed' ? 'selected' : ''}>Reviewed</option></select><label class="sr-only" for="sort-filter">Sort submissions</label><select id="sort-filter"><option value="recent">Newest first</option><option value="oldest" ${state.sort === 'oldest' ? 'selected' : ''}>Oldest first</option><option value="reduction" ${state.sort === 'reduction' ? 'selected' : ''}>Largest gap closed</option></select></div><div id="submission-results">${submissionResults()}</div></section><div class="methodology"><h3>About these submissions</h3><p>Plans are anonymous. The budget exercise does not attach property searches, names, or contact details. A person can submit more than one plan; totals measure submissions, not unique residents.</p></div>`;
+  return `${filterStatus()}<section class="panel"><div class="table-filters"><label class="search-field">${icon('search')}<span class="sr-only">Search submissions</span><input id="submission-search" placeholder="Search by ID, service, or revenue option…" value="${esc(state.search)}" /></label><label class="sr-only" for="status-filter">Review status</label><select id="status-filter"><option value="all">All statuses</option><option value="new" ${state.status === 'new' ? 'selected' : ''}>New</option><option value="reviewed" ${state.status === 'reviewed' ? 'selected' : ''}>Reviewed</option><option value="replaced" ${state.status === 'replaced' ? 'selected' : ''}>Replaced</option></select><label class="sr-only" for="sort-filter">Sort submissions</label><select id="sort-filter"><option value="recent">Newest first</option><option value="oldest" ${state.sort === 'oldest' ? 'selected' : ''}>Oldest first</option><option value="reduction" ${state.sort === 'reduction' ? 'selected' : ''}>Largest gap closed</option></select></div><div id="submission-results">${submissionResults()}</div></section><div class="methodology"><h3>About these submissions</h3><p>The budget exercise does not ask for names, contact details, or property searches. Each plan saved since the submission safeguards were added also keeps an approximate location category and a network code (never the address), which the Location and Shared network labels come from. Plans saved earlier show Location unknown and have no network information.</p><p>A person can still submit more than one plan; totals measure submissions, not unique residents. When a browser sends a new plan, the earlier one is kept as a record and marked Replaced. Replaced plans are not counted and are hidden from this list unless you choose Replaced in the status filter.</p></div>`;
 }
 function reports() {
   const s = state.summary;
-  return `<div class="report-stack">${metrics()}${insight()}<section class="panel revenue-report"><div class="panel-header"><div><h2>Potential revenue choices</h2><p>Options selected to add funding back to the budget</p></div><div class="revenue-average"><span>Average revenue added</span><strong>${money(s.averageRevenue)}</strong></div></div><div class="panel-body revenue-options">${s.revenues.map(item => `<article class="revenue-option"><div class="revenue-option-icon">${icon('dollar')}</div><div class="rank-content"><h3>${esc(item.name)}</h3><p>${money(item.amount)} estimated annually</p></div><span class="revenue-count">${planCount(item.count)}</span></article>`).join('') || '<p class="muted">No revenue options selected in this period.</p>'}</div></section><div class="report-grid"><section class="panel"><div class="panel-header"><div><h2>Most selected service cuts</h2><p>Share of all submissions in the reporting period</p></div></div><div class="panel-body">${s.cuts.length ? s.cuts.slice(0, 8).map((cut, i) => `<div class="rank-row"><span class="rank-number">${i + 1}</span><div class="rank-content"><strong>${esc(cut.name)}</strong><small>${esc(cut.serviceName)} · ${money(cut.savings)}${s.catalogVersions.length > 1 ? ` · ${esc(cut.catalogVersion)}` : ''}</small></div><div class="rank-value">${number(cut.count / s.count * 100)}%<small>${planCount(cut.count)}</small></div></div>`).join('') : empty('Patterns will appear here', 'This report ranks the service cuts selected in submitted plans.')}</div></section><div>${departmentChart()}<div class="methodology"><h3>Reading the report</h3><p>The median reduction is <strong>${s.count ? compactMoney(s.medianReduction) : '—'}</strong> per plan. Department averages include every submission, including plans that retain all funding in that department.</p><p>The chart compares proportional cuts, so departments with different budgets can be compared fairly. It does not predict actual service outcomes.</p></div></div></div><section class="panel table-panel"><div class="panel-header"><div><h2>The bigger budget picture</h2><p>Proposed funding compared with the average submitted plan</p></div><span class="badge neutral">Annual dollars</span></div><div class="table-wrap"><table class="report-table"><thead><tr><th>Department</th><th>Proposed budget</th><th>Average cut</th><th>Average retained</th><th>Plans with cuts</th></tr></thead><tbody>${s.departments.map(dept => `<tr><td>${esc(dept.name)}</td><td>${money(dept.proposed)}</td><td>${s.count ? money(dept.average) : '—'}</td><td>${s.count ? money(dept.proposed - dept.average) : '—'}</td><td>${s.count ? `${number(dept.selections)} / ${number(s.count)}` : '—'}</td></tr>`).join('')}</tbody></table></div></section><div class="methodology"><h3>Scope &amp; methodology</h3><p>${number(s.count)} submissions · ${date(state.range.from, { year: 'numeric' })}–${date(state.range.to, { year: 'numeric' })} (Eastern Time). Every accepted plan meets the $5.2M target. Counts are plans, not unique people, and are not representative polling. Review status is a staff workflow and does not endorse a plan.</p><p>Current amounts use FY 26/27 Cost Center - Everything figures. Potential revenues are estimates. Older catalogs may contain illustrative amounts. Catalog versions: ${s.catalogVersions.map(esc).join(', ') || 'No submissions'}. Reports use saved submission snapshots. Feedback is shown in its own section.</p></div></div>`;
+  return `<div class="report-stack">${filterStatus()}${metrics()}${insight()}<section class="panel revenue-report"><div class="panel-header"><div><h2>Potential revenue choices</h2><p>Options selected to add funding back to the budget</p></div><div class="revenue-average"><span>Average revenue added</span><strong>${money(s.averageRevenue)}</strong></div></div><div class="panel-body revenue-options">${s.revenues.map(item => `<article class="revenue-option"><div class="revenue-option-icon">${icon('dollar')}</div><div class="rank-content"><h3>${esc(item.name)}</h3><p>${money(item.amount)} estimated annually</p></div><span class="revenue-count">${planCount(item.count)}</span></article>`).join('') || '<p class="muted">No revenue options selected in this period.</p>'}</div></section><div class="report-grid"><section class="panel"><div class="panel-header"><div><h2>Most selected service cuts</h2><p>Share of all submissions in the reporting period</p></div></div><div class="panel-body">${s.cuts.length ? s.cuts.slice(0, 8).map((cut, i) => `<div class="rank-row"><span class="rank-number">${i + 1}</span><div class="rank-content"><strong>${esc(cut.name)}</strong><small>${esc(cut.serviceName)} · ${money(cut.savings)}${s.catalogVersions.length > 1 ? ` · ${esc(cut.catalogVersion)}` : ''}</small></div><div class="rank-value">${number(cut.count / s.count * 100)}%<small>${planCount(cut.count)}</small></div></div>`).join('') : empty('Patterns will appear here', 'This report ranks the service cuts selected in submitted plans.')}</div></section><div>${departmentChart()}<div class="methodology"><h3>Reading the report</h3><p>The median reduction is <strong>${s.count ? compactMoney(s.medianReduction) : '—'}</strong> per plan. Department averages include every submission, including plans that retain all funding in that department.</p><p>The chart compares proportional cuts, so departments with different budgets can be compared fairly. It does not predict actual service outcomes.</p></div></div></div><section class="panel table-panel"><div class="panel-header"><div><h2>The bigger budget picture</h2><p>Proposed funding compared with the average submitted plan</p></div><span class="badge neutral">Annual dollars</span></div><div class="table-wrap"><table class="report-table"><thead><tr><th>Department</th><th>Proposed budget</th><th>Average cut</th><th>Average retained</th><th>Plans with cuts</th></tr></thead><tbody>${s.departments.map(dept => `<tr><td>${esc(dept.name)}</td><td>${money(dept.proposed)}</td><td>${s.count ? money(dept.average) : '—'}</td><td>${s.count ? money(dept.proposed - dept.average) : '—'}</td><td>${s.count ? `${number(dept.selections)} / ${number(s.count)}` : '—'}</td></tr>`).join('')}</tbody></table></div></section><div class="methodology"><h3>Scope &amp; methodology</h3><p>${number(s.count)} submissions · ${date(state.range.from, { year: 'numeric' })}–${date(state.range.to, { year: 'numeric' })} (Eastern Time). ${esc(describeFilters(state.filters))} Every accepted plan meets the $5.2M target. Counts are plans, not unique people, and are not representative polling. Plans replaced by a newer plan from the same browser are not counted. Review status is a staff workflow and does not endorse a plan.</p><p>Current amounts use FY 26/27 Cost Center - Everything figures. Potential revenues are estimates. Older catalogs may contain illustrative amounts. Catalog versions: ${s.catalogVersions.map(esc).join(', ') || 'No submissions'}. Reports use saved submission snapshots. Feedback is shown in its own section.</p></div></div>`;
 }
 function users() {
   return `<div class="user-intro"><p>${state.users.length} staff account${state.users.length === 1 ? '' : 's'}<br /><small>Administrators manage users. Viewers have read-only access.</small></p><button class="button" id="add-user">${icon('plus')} Add user</button></div><section class="panel"><div class="table-wrap"><table><thead><tr><th>User</th><th>Role</th><th>Status</th><th>Added</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${state.users.map(user => `<tr><td><div class="user-cell"><span class="avatar">${esc(user.name.split(/\s+/).map(word => word[0]).slice(0, 2).join('').toUpperCase())}</span><div><strong>${esc(user.name)}${user.id === state.user.id ? ' (you)' : ''}</strong><small>${esc(user.email)}</small></div></div></td><td><span class="badge ${user.role === 'admin' ? 'admin' : 'neutral'}">${user.role === 'admin' ? 'Administrator' : 'Viewer'}</span></td><td><span class="badge ${user.active ? 'reviewed' : 'neutral'}">${user.active ? 'Active' : 'Disabled'}</span></td><td class="table-date">${date(user.createdAt, { year: 'numeric' })}</td><td>${user.id !== state.user.id ? `<button class="row-open" data-edit-user="${user.id}">Manage</button>` : '—'}</td></tr>`).join('')}</tbody></table></div>${!state.users.length ? empty('Bring your team into the picture', 'Add staff accounts so colleagues can review submissions and explore reports.') : ''}</section><div class="methodology"><h3>Staff access</h3><p>Disabling an account, changing its role, or resetting its password ends its existing sessions. Creating a user does not send an email invitation.</p></div>`;
@@ -129,11 +149,14 @@ function render() {
   document.title = `${view[0]} | City of DeLand`;
   document.querySelectorAll('[data-view]').forEach(link => { if (link.dataset.view === state.view) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current'); });
   $('#date-toolbar').hidden = ['users', 'settings'].includes(state.view); $('#export-button').hidden = ['users', 'settings'].includes(state.view);
+  // Feedback has no location or network, so the plan filters do not apply there.
+  $('#plan-filters').hidden = state.view === 'feedback';
   $('#pdf-button').hidden = state.view !== 'reports'; $('#pdf-button').disabled = !state.summary || state.pdfBusy;
   $('#export-button').disabled = !(state.view === 'feedback' ? state.feedback.length : state.rows.length);
   $('#content').innerHTML = state.view === 'users' ? users() : state.view === 'settings' ? settings() : !state.summary ? empty('Data is unavailable', 'Check the message above, then refresh to try again.') : ({ overview, submissions, reports, feedback })[state.view]();
   $('#content').hidden = false; $('#loading').hidden = true;
   $('#nav-count').textContent = state.summary ? number(state.summary.count) : '';
+  $('#nav-count').title = state.summary ? `${planCount(state.summary.count)} counted in this period${filtersActive(state.filters) ? ' with the current filters' : ''}; replaced plans are not counted` : '';
 }
 async function loadData() {
   const revision = ++state.request;
@@ -142,14 +165,15 @@ async function loadData() {
   notice();
   try {
     const params = new URLSearchParams({ from: $('#date-from').value, to: $('#date-to').value });
-    const [data, feedbackData] = await Promise.all([api(`/api/admin/submissions?${params}`), api(`/api/admin/feedback?${params}`)]);
+    const query = submissionQuery({ from: params.get('from'), to: params.get('to'), area: state.area, unique: state.unique });
+    const [data, feedbackData] = await Promise.all([api(`/api/admin/submissions?${query}`), api(`/api/admin/feedback?${params}`)]);
     if (revision !== state.request) return;
-    state.feedback = feedbackData.feedback; state.feedbackPage = 1; state.rows = data.submissions; state.summary = data.summary; state.range = data.range; state.page = 1;
+    state.feedback = feedbackData.feedback; state.feedbackPage = 1; state.rows = data.submissions; state.summary = data.summary; state.signals = data.signals ?? null; state.filters = data.filters ?? { area: 'all', unique: false }; state.range = data.range; state.page = 1;
     $('#range-label').textContent = `${date(data.range.from, { year: 'numeric' })} – ${date(data.range.to, { year: 'numeric' })} · Eastern Time`;
     $('#updated-label').textContent = `Updated ${new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', timeZone: DASHBOARD_TIME_ZONE })} · Dates in Eastern Time`;
   } catch (error) {
     if (revision !== state.request) return;
-    state.feedback = []; state.rows = []; state.summary = null; state.range = null;
+    state.feedback = []; state.rows = []; state.summary = null; state.signals = null; state.range = null;
     $('#range-label').textContent = ''; notice(error.message);
   } finally {
     if (revision === state.request) { $('#refresh-button').disabled = false; $('#content').removeAttribute('aria-busy'); render(); }
@@ -178,7 +202,11 @@ function openDetail(id) {
   const row = state.rows.find(row => row.id === id);
   if (!row) return;
   $('#detail-title').textContent = `Plan #${row.id.slice(0, 8).toUpperCase()}`;
-  $('#detail-content').innerHTML = `<div class="detail-meta">${date(row.submittedAt, { year: 'numeric', hour: '2-digit', minute: '2-digit' })} Eastern Time · ${statusBadge(row.status)}<br />Catalog ${esc(row.catalogVersion)} · ${row.illustrative ? 'Illustrative service cuts' : 'Service cuts'}</div><div class="detail-summary"><div><small>Annual gap closed</small><strong>${money(row.gapClosed ?? row.reduction)}</strong></div><div><small>Services selected for cuts</small><strong>${row.cuts.length}</strong></div></div>${SERVICES.map(service => {
+  const planLink = planId => state.rows.some(item => item.id === planId) ? `<button class="row-open table-id" data-detail="${esc(planId)}" aria-label="Open plan ${esc(planId)}">#${esc(planId.slice(0, 8).toUpperCase())}</button>` : `<strong>#${esc(planId.slice(0, 8).toUpperCase())}</strong>`;
+  const replaces = state.rows.filter(item => item.supersededBy === row.id);
+  const replacedNote = row.supersededBy ? `<div class="detail-replaced" role="note"><strong>Replaced.</strong> A newer plan from the same browser replaced this one. It is kept as a record but is not counted in totals or reports.<br />Replaced by ${planLink(row.supersededBy)} <small class="detail-id">${esc(row.supersededBy)}</small></div>` : '';
+  const replacesNote = replaces.length ? `<p class="detail-meta">This plan replaced ${replaces.map(item => planLink(item.id)).join(', ')} from the same browser.</p>` : '';
+  $('#detail-content').innerHTML = `<div class="detail-meta">${date(row.submittedAt, { year: 'numeric', hour: '2-digit', minute: '2-digit' })} Eastern Time · ${statusBadge(row.status)}${signalBadges(row)}<br />Catalog ${esc(row.catalogVersion)} · ${row.illustrative ? 'Illustrative service cuts' : 'Service cuts'}<br />Location: ${esc(areaLabel(row.area))} (approximate) · ${esc(networkText(row))}<br /><small class="detail-id">Plan ID ${esc(row.id)}</small></div>${replacedNote}${replacesNote}<div class="detail-summary"><div><small>Annual gap closed</small><strong>${money(row.gapClosed ?? row.reduction)}</strong></div><div><small>Services selected for cuts</small><strong>${row.cuts.length}</strong></div></div>${SERVICES.map(service => {
     const cuts = row.cuts.filter(cut => cut.serviceId === service.id);
     return `<h3 class="detail-group">${esc(service.name)} · ${money(row.budget[service.id] * 1e6)} retained</h3>${cuts.length ? cuts.map(cut => `<div class="detail-cut"><span class="cut-price">${money(cut.savings)}</span><strong>${esc(cut.name)}</strong><p>${esc(cut.impact)}</p></div>`).join('') : '<p class="muted">No cuts selected.</p>'}`;
   }).join('')}<h3 class="detail-group">Potential revenue · ${money(row.revenue || 0)}</h3>${(row.revenues || []).map(item => `<div class="detail-cut"><span class="cut-price">+${money(item.amount)}</span><strong>${esc(item.name)}</strong><p>${esc(item.description)} ${esc(item.assumption)}</p></div>`).join('') || '<p class="muted">No revenue selected.</p>'}<p id="detail-error" class="form-error" role="alert" hidden></p><div class="detail-actions"><p>Reviewing marks this plan as read.</p>${state.user.role === 'admin' ? `<button class="button" id="review-submission" data-id="${id}" data-status="${row.status === 'new' ? 'reviewed' : 'new'}">${row.status === 'new' ? 'Mark as reviewed' : 'Mark as new'}</button><button class="button secondary danger-text" data-delete-kind="submissions" data-delete-id="${id}">Delete submission</button>` : '<span class="badge neutral">Read-only access</span>'}</div>`;
@@ -211,7 +239,7 @@ function openDelete(kind, id) {
 }
 async function downloadPDF() {
   if (!state.summary || !state.range || state.pdfBusy) return;
-  const snapshot = { summary: state.summary, range: state.range };
+  const snapshot = { summary: state.summary, range: state.range, filters: state.filters };
   state.pdfBusy = true; $('#pdf-button').disabled = true;
   notice('Preparing your PDF report…');
   try {
@@ -228,13 +256,19 @@ function downloadCSV() {
     csv = '\ufeff' + [['ID', 'Received (Eastern Time)', 'Helpful', 'Comment', 'Status'], ...filteredFeedback().map(row => [row.id, dashboardTimestamp(row.submitted_at), ratingLabel(row.helpful), row.comment, row.status])].map(row => row.map(csvCell).join(',')).join('\r\n');
   } else if (state.view === 'reports') {
     const s = state.summary;
-    const rows = [['Build Your DeLand — submission analytics'], ['From (Eastern Time)', state.range.from, 'Through (Eastern Time)', state.range.to], ['Submissions (not unique people)', s.count], ['Average reduction ($)', s.averageReduction], ['Median reduction ($)', s.medianReduction], ['Average potential revenue ($)', s.averageRevenue], ['Average gap closed ($)', s.averageGapClosed], ['Average cuts per plan', s.averageCuts], ['Reviewed submissions', s.reviewed], [], ['Department', 'Proposed ($)', 'Average cut ($)', 'Average retained ($)', 'Average reduction (%)', 'Plans with cuts'], ...s.departments.map(dept => [dept.name, dept.proposed, dept.average, dept.proposed - dept.average, dept.percent, dept.selections]), [], ['Selected cut', 'Department', 'Catalog', 'Count', 'Share of submissions (%)'], ...s.cuts.map(cut => [cut.name, cut.serviceName, cut.catalogVersion, cut.count, cut.count / s.count * 100]), [], ['Potential revenue', 'Catalog', 'Annual estimate ($)', 'Selections'], ...s.revenues.map(item => [item.name, item.catalogVersion, item.amount, item.count]), [], ['Methodology', 'Anonymous plans; repeat submissions possible. Current amounts use workbook net costs and potential revenue estimates; older catalogs may be illustrative. Not representative polling or adopted City decisions. Department averages include all plans.']];
+    const rows = [['Build Your DeLand — submission analytics'], ['From (Eastern Time)', state.range.from, 'Through (Eastern Time)', state.range.to], ['Filters', describeFilters(state.filters)], ['Submissions (not unique people)', s.count], ['Average reduction ($)', s.averageReduction], ['Median reduction ($)', s.medianReduction], ['Average potential revenue ($)', s.averageRevenue], ['Average gap closed ($)', s.averageGapClosed], ['Average cuts per plan', s.averageCuts], ['Reviewed submissions', s.reviewed], [], ['Department', 'Proposed ($)', 'Average cut ($)', 'Average retained ($)', 'Average reduction (%)', 'Plans with cuts'], ...s.departments.map(dept => [dept.name, dept.proposed, dept.average, dept.proposed - dept.average, dept.percent, dept.selections]), [], ['Selected cut', 'Department', 'Catalog', 'Count', 'Share of submissions (%)'], ...s.cuts.map(cut => [cut.name, cut.serviceName, cut.catalogVersion, cut.count, cut.count / s.count * 100]), [], ['Potential revenue', 'Catalog', 'Annual estimate ($)', 'Selections'], ...s.revenues.map(item => [item.name, item.catalogVersion, item.amount, item.count]), [], ['Methodology', 'No names or contact details are collected; one person can submit more than one plan. Plans replaced by a newer plan from the same browser are not counted. Current amounts use workbook net costs and potential revenue estimates; older catalogs may be illustrative. Not representative polling or adopted City decisions. Department averages include all plans.']];
     csv = '\ufeff' + rows.map(row => row.map(csvCell).join(',')).join('\r\n');
-  } else csv = submissionsCSV(state.view === 'submissions' ? filteredRows() : state.rows);
+  } else {
+    // The plan list keeps its single header row; the period and filters follow the data, like the report CSV's sections.
+    const listView = state.view === 'submissions';
+    const status = { all: 'All statuses (replaced plans left out)', new: 'New', reviewed: 'Reviewed', replaced: 'Replaced' }[state.status];
+    const filters = `${describeFilters(state.filters)}${listView ? ` Review status: ${status}.${state.search.trim() ? ` Search: "${state.search.trim()}".` : ''}` : ''}`;
+    csv = submissionsCSV(listView ? filteredRows() : state.rows, [['Reporting period (Eastern Time)', `${state.range.from} to ${state.range.to}`], ['Filters', filters], ['Replaced plans', listView && state.status !== 'replaced' ? 'Not included. Choose Replaced in the status filter to export them.' : 'Included and marked in the Replaced by column. They are not counted in dashboard totals.']]);
+  }
   const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
   const link = document.createElement('a'); link.href = url; link.download = `deland-${state.view === 'reports' ? 'report' : state.view === 'feedback' ? 'feedback' : 'submissions'}-${state.range.from}-to-${state.range.to}.csv`; link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
-  notice('CSV exported for the selected reporting period' + (state.view === 'submissions' ? ' and current filters.' : '.'));
+  notice(state.view === 'feedback' ? 'CSV exported for the selected reporting period.' : `CSV exported for the selected reporting period and ${state.view === 'submissions' ? 'current filters' : 'filters'}.`);
 }
 hydrateIcons();
 document.addEventListener('click', async event => {
@@ -312,13 +346,32 @@ $('#user-form').addEventListener('submit', async event => {
 $('#user-dialog').addEventListener('close', () => { $('#user-form').elements.password.value = ''; });
 $('#period').addEventListener('change', () => { const custom = $('#period').value === 'custom'; $('#custom-dates').hidden = !custom; if (!custom) { setPeriod(Number($('#period').value)); loadData(); } });
 $('#apply-dates').addEventListener('click', () => { if ($('#date-from').reportValidity() && $('#date-to').reportValidity()) loadData(); });
+// The location and network filters are kept when the dates change; both reload from the API.
+$('#area-filter').addEventListener('change', event => { state.area = event.target.value; loadData(); });
+$('#unique-filter').addEventListener('change', event => { state.unique = event.target.checked; loadData(); });
 $('#refresh-button').addEventListener('click', loadData);
 $('#export-button').addEventListener('click', downloadCSV);
 window.addEventListener('hashchange', navigate);
+// Shown to every signed-in role, on every page, until the deployment is fixed.
+function showSafeguards(safeguards) {
+  const messages = {
+    off: 'The bot check is off. Add the two Turnstile keys to turn it on.',
+    misconfigured: 'Only one Turnstile key is set, so plan submissions are being refused.',
+  };
+  const status = safeguards?.botCheck, warning = $('#safeguard-warning');
+  warning.hidden = !messages[status];
+  if (!messages[status]) return;
+  warning.classList.toggle('urgent', status === 'misconfigured');
+  warning.setAttribute('role', status === 'misconfigured' ? 'alert' : 'status');
+  warning.innerHTML = `${icon('alert')}<span><strong>Warning:</strong> ${messages[status]} See “Turn on the bot check” in DEPLOYMENT.md.</span>`;
+}
 async function init() {
   setPeriod(30);
+  $('#area-filter').innerHTML = AREA_FILTERS.map(area => `<option value="${area}">${esc(areaLabel(area))}</option>`).join('');
+  $('#area-filter').value = state.area; $('#unique-filter').checked = state.unique;
   try {
     const session = await api('/api/admin/session'); state.user = session.user;
+    showSafeguards(session.safeguards);
     $('#account-name').textContent = state.user.name; $('#account-role').textContent = state.user.role === 'admin' ? 'Administrator' : 'Viewer';
     $('#avatar').textContent = state.user.name.split(/\s+/).map(word => word[0]).slice(0, 2).join('').toUpperCase();
     $('#administration-nav').hidden = state.user.role !== 'admin'; $('#users-nav').hidden = state.user.role !== 'admin'; $('#settings-nav').hidden = state.user.role !== 'admin';

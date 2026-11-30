@@ -31,6 +31,7 @@ Throughout, `your-city-budget` stands for your Pages project name and `budget.ex
 - A **Cloudflare Pages project** that serves the built site from `dist/` and runs the code in `functions/` on every request.
 - Two **Cloudflare D1 databases**, bound to the code as `DASHBOARD_DB`: one for production and one for preview deployments. They hold staff accounts, submissions, feedback and the coming-soon setting.
 - **Encrypted runtime secrets** for the reviewer sign-in and the cookie signing key, set separately for Production and Preview.
+- A **Cloudflare Turnstile widget** whose two keys turn on the bot check for plan submissions (recommended; the staff dashboard warns while it is off).
 - A site that starts in **coming-soon mode** until a staff administrator opens it.
 
 ## Prerequisites
@@ -61,7 +62,9 @@ Everything you may need to set, in one place. "Identifier" means the value is no
 | `wrangler.jsonc` | `env.preview.d1_databases[0].database_name` and `database_id` | Preview D1 database. Replace `REPLACE_WITH_PREVIEW_D1_DATABASE_ID`. | Identifier |
 | Pages runtime secret (Production and Preview) | `REVIEWER_USERNAME` | Shared reviewer username. Optional; defaults to `reviewer`. | Set it as a secret |
 | Pages runtime secret (Production and Preview) | `REVIEWER_PASSWORD` | Shared reviewer password for the coming-soon period. | Yes |
-| Pages runtime secret (Production and Preview) | `REVIEWER_SESSION_SECRET` | Random signing key, at least 32 characters. Signs both reviewer and staff cookies, so staff sign-in also needs it. Changing it signs everyone out. | Yes |
+| Pages runtime secret (Production and Preview) | `REVIEWER_SESSION_SECRET` | Random signing key, at least 32 characters. Signs both reviewer and staff cookies, so staff sign-in also needs it, and keys the plan cookie and network code, so plan submissions are refused without it. Changing it signs everyone out (see the note in [Step 5](#step-5-set-the-runtime-secrets)). | Yes |
+| Pages runtime secret (Production and Preview) | `TURNSTILE_SITE_KEY` | The Turnstile widget's sitekey. Sent to every browser that submits a plan, so not confidential, but kept with its pair. Set both Turnstile keys or neither. | Set it as a secret |
+| Pages runtime secret (Production and Preview) | `TURNSTILE_SECRET_KEY` | The Turnstile widget's secret key, used only by the server. With only one of the two keys set, plan submissions are refused. | Yes |
 | Pages runtime secret (temporary) | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | Optional recovery administrator, used to create the first real staff account. Remove both afterward. | Yes |
 | Pages build variable | `NODE_VERSION` | Node version for Git builds. Use `22`. | No |
 | Build environment | `SEO_NOINDEX` | `true` builds pages that search engines skip. Git builds of any branch other than `main` set this automatically. | No |
@@ -140,7 +143,7 @@ npx wrangler d1 migrations apply your-city-budget-dashboard --remote
 npx wrangler d1 migrations apply your-city-budget-dashboard-preview --env preview --remote
 ```
 
-Wrangler asks you to confirm and records which migrations each database has received. The migrations create the `staff_users`, `submissions`, `feedback` and `site_settings` tables and turn coming-soon mode on.
+Wrangler asks you to confirm and records which migrations each database has received. The migrations create the `staff_users`, `submissions`, `feedback` and `site_settings` tables, add the submission safeguard columns, and turn coming-soon mode on.
 
 Commit `wrangler.jsonc` (and your `src/seo.js` change) before continuing if you will use Git deployments, because Cloudflare builds from the repository.
 
@@ -215,7 +218,36 @@ You can also set them in the dashboard, in the Pages project's settings for vari
 
 Store the reviewer password in your organization's password manager; you will share it with reviewers. You do not need to keep a copy of `REVIEWER_SESSION_SECRET`.
 
+`REVIEWER_SESSION_SECRET` also keys the plan cookie and the network code saved with each plan. If you change it, besides signing everyone out, browsers' earlier plan cookies stop matching (their next plan is saved as a new plan instead of replacing the earlier one), and network codes from before and after the change no longer match, so the daily cap and the "Shared network" labels start over.
+
 Secrets apply to new deployments, so deploy again after setting or changing them (Step 6).
+
+### Turn on the bot check
+
+Plan submissions can be protected by [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/), which checks in the resident's browser that a person, not a script, is sending the plan. The check is off until both of its keys are set, and while it is off every staff member sees a warning in the dashboard. Turn it on before launch.
+
+1. In the Cloudflare dashboard, go to the **Turnstile** page and select **Add widget**.
+2. Fill in the form:
+   - **Widget name:** anything descriptive, such as `Budget plan submissions`.
+   - **Region:** **Rest of World** (choose **China** only if most of your residents are there). It cannot be changed later.
+   - **Hostname management:** add your public domain (`budget.example.gov`) and your Pages address (`your-city-budget.pages.dev`). A hostname also covers all of its subdomains, so the Pages address covers preview deployments (`<deployment>.your-city-budget.pages.dev` and branch aliases). Enter bare hostnames with no `https://`, port or path. The free plan allows 10 hostnames per widget. Add `localhost` only if you want to test the real keys on your computer; Cloudflare recommends keeping local hostnames off production widgets, and its test keys (listed in [`.env.example`](.env.example)) work on any hostname.
+   - **Widget mode:** **Managed**. The site renders the widget so that it stays hidden unless Cloudflare needs the resident to interact with it.
+3. Select **Create**, then copy the **sitekey** and the **secret key**. Keep the secret key in your password manager or paste it straight into the next command.
+4. Set both as secrets for Production, and again for Preview (the same widget works for both because it lists the Pages address; create a second widget if you want Preview to have its own keys):
+
+   ```bash
+   npx wrangler pages secret put TURNSTILE_SITE_KEY --project-name=your-city-budget
+   npx wrangler pages secret put TURNSTILE_SECRET_KEY --project-name=your-city-budget
+   npx wrangler pages secret put TURNSTILE_SITE_KEY --project-name=your-city-budget --env preview
+   npx wrangler pages secret put TURNSTILE_SECRET_KEY --project-name=your-city-budget --env preview
+   ```
+
+   You can also add them in the Pages project's settings for variables and secrets, as with the other secrets above. **Set both or neither:** with only one of them, every plan submission is refused (HTTP 503) until the other is added.
+5. Deploy again (Step 6). Then confirm it works:
+   - Sign in to the dashboard. The yellow "The bot check is off" warning (or the red "Only one Turnstile key is set" warning) is gone.
+   - Submit a test plan (as a reviewer during coming-soon mode). It should save, and the share window should not say the plan could not be saved. It appears under **Submissions**; delete it afterward if you do not want it in your reports.
+
+To turn the check off again, delete both secrets and redeploy. The privacy page describes the bot check, so update [public/privacy.html](public/privacy.html) if you decide not to use it (see [CUSTOMIZING.md](CUSTOMIZING.md#14-submission-safeguards)).
 
 ## Step 6: Deploy
 
@@ -310,7 +342,7 @@ npx wrangler d1 migrations apply your-city-budget-dashboard --local
 npx wrangler pages dev dist
 ```
 
-Wrangler serves the site on `http://localhost:8788` by default and reads `.dev.vars` for the runtime values. Its local D1 database lives in `.wrangler/state/` (ignored by Git). This is separate from Vite's `.cache/dashboard.sqlite` and from both remote databases, so no real data is touched.
+Wrangler serves the site on `http://localhost:8788` by default and reads `.dev.vars` for the runtime values. Leave both Turnstile keys empty to test without the bot check, or use Cloudflare's test keys from `.env.example`. Location data in the local runtime does not describe real visitors, so do not read anything into the location categories of local plans. Its local D1 database lives in `.wrangler/state/` (ignored by Git). This is separate from Vite's `.cache/dashboard.sqlite` and from both remote databases, so no real data is touched.
 
 To get a staff account in this local runtime, put a test `ADMIN_EMAIL` and `ADMIN_PASSWORD` in `.dev.vars`, restart, and use the recovery sign-in from [Step 7](#step-7-create-the-first-staff-administrator). To open the site locally without the dashboard:
 
@@ -340,10 +372,31 @@ npx wrangler pages functions build --outdir=.cache/functions-build
 - **Rolling back:** the Pages dashboard keeps earlier deployments; you can roll production back to one of them. Database changes are not rolled back with it.
 - **Budget figures:** when amounts or the meaning of a choice change, also change `COST_CENTER_VERSION` in `src/cost-centers.js`. Share links made with the old catalog then stop working instead of showing wrong numbers, and existing submissions keep their original snapshot. See [CUSTOMIZING.md](CUSTOMIZING.md).
 
+### Upgrading a live site to the submission safeguards
+
+If your site was deployed before `migrations/0003_submission_safeguards.sql` existed, do these steps in this order. The new code writes the new `network_hash`, `area` and `superseded_by` columns, so **deploying the code before the migration breaks plan submissions and the dashboard** until the migration is applied. The migration only adds empty columns and an index; the earlier code keeps working after it.
+
+1. Apply the migration to the preview database, deploy the new code to a preview branch, and test it there:
+
+   ```bash
+   npx wrangler d1 migrations apply your-city-budget-dashboard-preview --env preview --remote
+   ```
+
+2. Apply it to production:
+
+   ```bash
+   npx wrangler d1 migrations apply your-city-budget-dashboard --remote
+   ```
+
+3. Set the Turnstile keys for both environments ([Turn on the bot check](#turn-on-the-bot-check)), or decide to leave both unset for now.
+4. Deploy the code to production, then confirm: the dashboard shows no bot check warning (if you set the keys), a test plan saves, and it appears under **Submissions** with a location label.
+
+Plans saved before the update keep working in every report. They show as **Location unknown** and have no network information.
+
 ### Schema migrations
 
-1. Add a new numbered file to `migrations/`, such as `0003_add_something.sql`.
-2. **Write it so it can run more than once.** The local dev server (`server/dashboard-local.js`) re-runs every `.sql` file in `migrations/` each time it starts. Use `CREATE TABLE IF NOT EXISTS`, `CREATE INDEX IF NOT EXISTS` and `INSERT OR IGNORE`. A plain `ALTER TABLE ... ADD COLUMN` would fail on the second local start; if you need one, plan how the local database will handle it (for example, delete `.cache/dashboard.sqlite` after backing it up).
+1. Add a new numbered file to `migrations/`, such as `0004_add_something.sql`. Never edit a migration that has already been applied anywhere; add a new file instead.
+2. **The local dev server applies each file once.** `server/dashboard-local.js` records the files it has applied in a `local_migrations` table in `.cache/dashboard.sqlite` and runs each new file once, in name order, inside a transaction, the way Wrangler does for D1. So a plain `ALTER TABLE ... ADD COLUMN` is fine. If a file fails locally, nothing from it is kept and the dev server reports which file failed. (A local database made before the tracking table existed re-runs `0001` and `0002` once, which is safe, and then records them.)
 3. Apply it to preview first, test, then production, **before** deploying code that depends on it:
 
    ```bash
@@ -360,6 +413,7 @@ To keep your own backup of production data, `npx wrangler d1 export your-city-bu
 
 - `public/_routes.json` sends **every request** (pages, images, scripts, videos) through Pages Functions, because the access gate has to see each one. Each request counts as a Functions invocation against your Workers plan's request allowance. A busy launch day on the free plan can reach the daily limit, so check Cloudflare's current limits and consider a paid Workers plan for launch.
 - D1 usage is small: one settings read per request, and a write for each submission or feedback response.
+- Turnstile is free for up to 20 widgets with unlimited verifications (check Cloudflare's current plans). Each plan submission with the bot check on makes one call from the Functions to Turnstile's verification service.
 - Pages' per-file limit is 25 MiB (see [Videos](#videos-and-the-25-mib-limit)). Check Cloudflare's current documentation for build time and file count limits.
 
 ## Security checklist
@@ -369,6 +423,7 @@ To keep your own backup of production data, `npx wrangler d1 export your-city-bu
 - **D1 database IDs** in `wrangler.jsonc` are identifiers, not credentials: nobody can reach your data with an ID alone. Still, each government can decide whether its own working repository should be public or private.
 - **Use separate secrets for Production and Preview**, and a long random `REVIEWER_SESSION_SECRET` (at least 32 characters; the code refuses shorter ones).
 - **Remove `ADMIN_EMAIL` and `ADMIN_PASSWORD`** once a regular administrator exists.
+- **Turn on the bot check** ([Turnstile](#turn-on-the-bot-check)) before launch, and keep the Turnstile secret key as a secret.
 - **Rotate the reviewer password** after the review period, or simply open the site. Changing `REVIEWER_PASSWORD` or `REVIEWER_SESSION_SECRET` ends existing reviewer sessions; changing the session secret also ends staff sessions.
 - **Limit who can deploy.** Anyone who can push to `main` or manage the Pages project can change the live code, including code that uses the secrets and reads the database.
 - **Protect preview deployments if needed.** Preview URLs are public and use the coming-soon setting in the preview database. Cloudflare Access can add a sign-in in front of them.
@@ -383,13 +438,29 @@ To keep your own backup of production data, `npx wrangler d1 export your-city-bu
 
 **Submitting a plan fails with "Submission storage is not configured" (HTTP 503), the dashboard reports a storage error, or Site settings will not save.** The `DASHBOARD_DB` binding is missing or the migrations were not applied. Without the database, the gate fails closed (coming-soon mode stays on), the submission and feedback APIs return 503 (the page shows a save failure), and only the recovery administrator can sign in. Check that `wrangler.jsonc` has the right IDs, that the deployment lists the D1 binding, and that you ran `migrations apply` against the database for that environment.
 
+**Plan submissions fail after the submission safeguards update (HTTP 503 or 500).** The public page says the plan could not be saved. Check, in this order:
+
+- **Migration `0003` was not applied** to the database for that environment. The code then fails when it writes the new columns: plan submissions return 500 and the dashboard shows "The request could not be completed." Run `npx wrangler d1 migrations list <database> --remote` (add `--env preview` for preview) and apply what is missing ([Upgrading a live site](#upgrading-a-live-site-to-the-submission-safeguards)).
+- **Only one Turnstile key is set.** Every plan gets 503, and the dashboard shows "Only one Turnstile key is set, so plan submissions are being refused." Add the missing key, or delete both, for that environment, then redeploy.
+- **The signing secret is missing or shorter than 32 characters.** Plans get 503 because `REVIEWER_SESSION_SECRET` also keys the plan cookie and network code. Staff sign-in fails too in this case. Set it ([Step 5](#step-5-set-the-runtime-secrets)) and redeploy.
+- **The Turnstile secret key is wrong, or Turnstile's verification service cannot be reached.** Plans get 503 (the response body says "We could not complete the security check right now"). Copy the secret key again from the widget in the **Turnstile** page of the Cloudflare dashboard.
+- **The `DASHBOARD_DB` binding is missing** (503 "Submission storage is not configured"; see the previous entry).
+
+**A resident says they were blocked from submitting a plan.** Refused attempts are not stored, so ask which message they saw:
+
+- **"This network has reached today’s limit for plans"** (HTTP 429): their network already sent `NETWORK_DAILY_LIMIT` plans in the past 24 hours. Shared networks such as a library, school, office or apartment building reach the cap sooner. They can try again later or from another network (for example mobile data instead of Wi-Fi). If this happens often, raise `NETWORK_DAILY_LIMIT` in `src/submission-safeguards.js` and redeploy ([CUSTOMIZING.md](CUSTOMIZING.md#14-submission-safeguards)).
+- **"Plans cannot be submitted from your current location"** (HTTP 403): Cloudflare placed their network in a country not in `ALLOWED_COUNTRIES`, usually because of a VPN, a privacy relay or Tor, or because they are traveling. Turning off the VPN usually fixes it.
+- **"We could not confirm this plan was sent by a person"** (HTTP 403): the Turnstile check failed or did not run. Ask them to close the window and submit again, and to allow `challenges.cloudflare.com` if a content blocker or strict privacy setting blocks it; without that script the page cannot get a token and the server refuses the plan.
+- **"Your plan could not be saved"** with no other detail: see the previous entry; the cause is usually a server setting, or a lost connection on their side.
+- **Their new plan "replaces the plan you sent earlier from this browser"**: that is not a block. The earlier plan is kept as a record and the new one is counted.
+
 **The build stops with "Assets still exceed 25 MiB".** A file in `dist/` is larger than Pages allows. Videos over the limit are re-encoded automatically, so this usually means a large non-video file (or a video outside `assets/videos/`). Shrink it before adding it to `public/`.
 
 **The build stops while encoding a video.** Python 3 is missing (set `PYTHON` if it has another name), FFmpeg did not download during `npm ci` (rerun `npm ci` with network access, or set `FFMPEG`), or an oversized video has no audio track (see [Videos](#videos-and-the-25-mib-limit)).
 
 **The build fails with `No such built-in module: node:sqlite` or `Object.groupBy is not a function`.** Node is too old. Use Node 22.13 or later locally, and set `NODE_VERSION=22` (or a `.node-version` file) for Git builds.
 
-**The build fails in `npm test` after you changed content.** The tests follow your data, so a failure means the data or code breaks a rule the site depends on, not that a test is out of date. Read the failing test's name and message (for example, a choice without a description, department totals that do not add up, a social image that is not a 1200 by 630 JPEG, or a missing `millage-rate` guard). [CUSTOMIZING.md](CUSTOMIZING.md#15-how-the-tests-follow-your-data) lists what each test checks and the rules your data must follow.
+**The build fails in `npm test` after you changed content.** The tests follow your data, so a failure means the data or code breaks a rule the site depends on, not that a test is out of date. Read the failing test's name and message (for example, a choice without a description, department totals that do not add up, a social image that is not a 1200 by 630 JPEG, or a missing `millage-rate` guard). [CUSTOMIZING.md](CUSTOMIZING.md#16-how-the-tests-follow-your-data) lists what each test checks and the rules your data must follow.
 
 **`SITE_URL must be the public HTTPS origin...`.** `seo.url` (or `SITE_URL`) has a path, query, `http://`, or is `localhost`. Use the bare `https://` origin with a trailing slash.
 

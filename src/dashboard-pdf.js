@@ -1,6 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { autoTable } from 'jspdf-autotable';
 import { dashboardTimestamp } from './dashboard-time.js';
+import { describeFilters } from './dashboard-data.js';
 
 const navy = [16, 45, 60], teal = [24, 118, 103], muted = [91, 112, 122];
 const money = value => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(value);
@@ -8,7 +9,20 @@ const number = value => new Intl.NumberFormat('en-US', { maximumFractionDigits: 
 // The standard PDF fonts support Latin text; normalize typographic punctuation.
 const text = value => String(value).replace(/[\u2010-\u2015]/g, '-').replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[^\x20-\x7e\xa0-\xff\n]/g, '');
 
-export function createDashboardPDF({ summary: s, range, generatedAt = new Date() }) {
+// The "Scope and interpretation" paragraphs, which also state the filters behind every number.
+export function reportNotes(s, filters) {
+  return [
+    `Average potential revenue: ${money(s.averageRevenue)}. Average gap closed: ${money(s.averageGapClosed)}.`,
+    `Filters: ${describeFilters(filters)} Every count, average and ranking in this report uses these filters. With One plan per network on, only the most recent plan from each network is counted; plans with no network recorded (including every plan saved before the submission safeguards were added) are all included.`,
+    'Counts represent submitted plans, not unique residents or representative polling. Every accepted plan closes the $5.2 million gap with net cuts and potential revenue. Reviewed means read by staff, not approved. Plans replaced by a newer plan from the same browser are kept as records but not counted.',
+    'Locations are approximate categories derived from network addresses, and a shared network can be a household, campus or phone carrier. They are signals for interpretation, not proof of residency or identity.',
+    'Department averages include every plan, including those with no cuts in that department. The comparison uses the current proposed funding baseline. Selected-cut percentages do not sum to 100%.',
+    'Current amounts use FY 2026/27 workbook net costs and supplied service descriptions. Potential revenue figures are estimates. Older catalogs may be illustrative. This report includes all review statuses within the selected Eastern Time date range. Feedback responses are separate from budget-plan analytics.',
+    `Catalog versions: ${s.catalogVersions.join(', ') || 'No submissions'}.`,
+  ];
+}
+
+export function createDashboardPDF({ summary: s, range, filters = { area: 'all', unique: false }, generatedAt = new Date() }) {
   const doc = new jsPDF({ unit: 'mm', format: 'letter', compress: true });
   const width = doc.internal.pageSize.getWidth(), right = width - 14, available = width - 28;
   const period = `${range.from} to ${range.to} (Eastern Time)`;
@@ -26,6 +40,7 @@ export function createDashboardPDF({ summary: s, range, generatedAt = new Date()
   });
   heading('Community budget report', 40);
   write(period, 14, 48, 10, muted);
+  write(describeFilters(filters), 14, 53, 8, muted);
   const metrics = [
     ['SUBMISSIONS', number(s.count)], ['AVERAGE REDUCTION', s.count ? money(s.averageReduction) : '-'], ['MEDIAN REDUCTION', s.count ? money(s.medianReduction) : '-'],
     ['REVIEWED', number(s.reviewed)], ['AWAITING REVIEW', number(s.count - s.reviewed)], ['AVERAGE CUTS PER PLAN', s.count ? number(s.averageCuts) : '-'],
@@ -63,13 +78,7 @@ export function createDashboardPDF({ summary: s, range, generatedAt = new Date()
   }
   if (y > 207) { doc.addPage(); y = 40; }
   heading('Scope and interpretation', y); y += 8;
-  const notes = [
-    `Average potential revenue: ${money(s.averageRevenue)}. Average gap closed: ${money(s.averageGapClosed)}.`,
-    'Counts represent submitted plans, not unique residents or representative polling. Every accepted plan closes the $5.2 million gap with net cuts and potential revenue. Reviewed means read by staff, not approved.',
-    'Department averages include every plan, including those with no cuts in that department. The comparison uses the current proposed funding baseline. Selected-cut percentages do not sum to 100%.',
-    'Current amounts use FY 2026/27 workbook net costs and supplied service descriptions. Potential revenue figures are estimates. Older catalogs may be illustrative. This report includes all review statuses within the selected Eastern Time date range. Feedback responses are separate from budget-plan analytics.',
-    `Catalog versions: ${s.catalogVersions.join(', ') || 'No submissions'}.`,
-  ];
+  const notes = reportNotes(s, filters);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(9);
   for (const note of notes) {
     const lines = doc.splitTextToSize(text(note), available);

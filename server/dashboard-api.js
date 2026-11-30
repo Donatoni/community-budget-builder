@@ -4,8 +4,13 @@ import { summarizeSubmissions } from '../src/dashboard-data.js';
 import { dashboardDay, dashboardDayStart, shiftDay } from '../src/dashboard-time.js';
 import { dashboardStore } from './dashboard-store.js';
 import { hashPassword, publicUser, staffSession } from './staff-auth.js';
+import { NETWORK_DAILY_LIMIT, SUBMISSION_AREAS, countryAllowed, submissionArea } from '../src/submission-safeguards.js';
+import { botCheckState, networkHash, receiptCookie, receiptPlan, signingReady, verifyBotCheck } from './submission-guard.js';
 
-const fail = (message, status = 400) => { throw Object.assign(new Error(message), { status }); };
+// `code` lets the public page show a specific message for each kind of refusal.
+const fail = (message, status = 400, code, headers) => { throw Object.assign(new Error(message), { status, code, headers }); };
+const DAY = 24 * 60 * 60 * 1000;
+const UNAVAILABLE = 'Plans cannot be saved right now. Please try again later.';
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 async function readBody(request) {
   if (!request.headers.get('Content-Type')?.startsWith('application/json')) fail('Use a JSON request body.', 415);
@@ -44,8 +49,64 @@ export function validateSubmission(data) {
   return { id: data.id, submitted_at: new Date().toISOString(), catalog_version: COST_CENTER_VERSION, reduction: plan.reduction,
     snapshot: JSON.stringify({ illustrative: false, cuts: plan.items, revenues: plan.revenues, millageRate: plan.millageRate, revenue: plan.revenue, gapClosed: plan.gapClosed, budget: Object.fromEntries(SERVICES.map((service, i) => [service.id, plan.values[i]])) }) };
 }
+// Only the fields listed here leave the server: never the network hash itself.
 function deserialize(row) {
-  return { ...JSON.parse(row.snapshot), id: row.id, submittedAt: row.submitted_at, status: row.status, catalogVersion: row.catalog_version, reduction: row.reduction };
+  return { ...JSON.parse(row.snapshot), id: row.id, submittedAt: row.submitted_at, status: row.status, catalogVersion: row.catalog_version, reduction: row.reduction,
+    area: SUBMISSION_AREAS.includes(row.area) ? row.area : 'unknown', networkPlans: row.network_hash == null ? null : Number(row.active_network_plans), supersededBy: row.superseded_by ?? null };
+}
+async function submitPlan(request, env) {
+  if (!signingReady(env)) fail(UNAVAILABLE, 503, 'unavailable');
+  const botCheck = botCheckState(env);
+  if (botCheck === 'misconfigured') fail(UNAVAILABLE, 503, 'unavailable');
+  if (!countryAllowed(request.cf)) fail('Plans cannot be submitted from your current location. If you use a VPN or proxy, turn it off and try again.', 403, 'location');
+  const data = await readBody(request);
+  const row = validateSubmission(data);
+  const store = dashboardStore(env);
+  if (botCheck === 'on') {
+    const address = request.headers.get('CF-Connecting-IP');
+    const verdict = await verifyBotCheck(data.turnstileToken, address && address !== 'local' ? address : undefined, env);
+    if (verdict === 'unavailable') fail('We could not complete the security check right now. Please try again in a few minutes.', 503, 'unavailable');
+    if (verdict !== 'passed') fail('We could not confirm that this plan was sent by a person. Please complete the security check and submit again.', 403, 'bot-check');
+  }
+  Object.assign(row, { network_hash: await networkHash(request, env), area: submissionArea(request.cf) });
+  const now = Date.parse(row.submitted_at), since = new Date(now - DAY).toISOString();
+  const { inserted, replaced } = await store.saveSubmission(row, { replaces: await receiptPlan(request, env), since, limit: NETWORK_DAILY_LIMIT });
+  const saved = inserted ? row : await store.submission(row.id);
+  if (!saved) {
+    const oldest = await store.networkWindow(row.network_hash, since, NETWORK_DAILY_LIMIT);
+    const wait = oldest ? Math.max(1, Math.ceil((Date.parse(oldest.submitted_at) + DAY - now) / 1000)) : 3600;
+    fail('This network has already sent the most plans allowed in one day. Please try again later.', 429, 'rate-limited', { 'Retry-After': String(wait) });
+  }
+  if (saved.snapshot !== row.snapshot || saved.catalog_version !== row.catalog_version) fail('This submission identifier has already been used for another plan.', 409);
+  // A retry of a plan that was already saved reports whether that first save replaced an earlier plan.
+  const wasReplacement = inserted ? replaced : Boolean(await store.replacedBy(saved.id));
+  return Response.json({ id: saved.id, submittedAt: saved.submitted_at, replaced: wasReplacement }, { status: 201, headers: { 'Set-Cookie': await receiptCookie(request, saved.id, env) } });
+}
+// Area and unique filters for the submissions list and summary; anything else is refused.
+function submissionFilters(params) {
+  const area = params.get('area') || 'all';
+  const unique = params.get('unique') ?? '0';
+  if (area !== 'all' && !SUBMISSION_AREAS.includes(area)) fail('Choose a valid area filter.');
+  if (!['0', '1'].includes(unique)) fail('Choose a valid unique filter.');
+  return { area, unique: unique === '1' };
+}
+function filterSubmissions(rows, { area, unique }) {
+  const inArea = rows.filter(row => area === 'all' || (SUBMISSION_AREAS.includes(row.area) ? row.area : 'unknown') === area);
+  if (!unique) return inArea;
+  // Rows arrive newest first, so the first active row for each network is its most recent plan.
+  const seen = new Set();
+  return inArea.filter(row => {
+    if (row.network_hash == null) return true;
+    if (row.superseded_by != null || seen.has(row.network_hash)) return false;
+    seen.add(row.network_hash);
+    return true;
+  });
+}
+function submissionSignals(rows) {
+  const active = rows.filter(row => row.superseded_by == null);
+  const areas = Object.fromEntries(SUBMISSION_AREAS.map(area => [area, 0]));
+  for (const row of active) areas[SUBMISSION_AREAS.includes(row.area) ? row.area : 'unknown']++;
+  return { areas, sharedNetwork: active.filter(row => row.network_hash != null && Number(row.active_network_plans) > 1).length, superseded: rows.length - active.length };
 }
 export function dateRange(params) {
   const from = params.get('from') || shiftDay(dashboardDay(), -29);
@@ -63,12 +124,9 @@ export async function handleDashboardRequest(request, env) {
     if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method)) fail('Method not allowed.', 405);
     if (method !== 'GET' && request.headers.get('Origin') !== new URL(request.url).origin) fail('Refresh the page and try again.', 403);
     if (path === '/api/submissions' && method === 'POST') {
-      const row = validateSubmission(await readBody(request));
-      const store = dashboardStore(env);
-      await store.createSubmission(row);
-      const saved = await store.submission(row.id);
-      if (saved.snapshot !== row.snapshot || saved.catalog_version !== row.catalog_version) fail('This submission identifier has already been used for another plan.', 409);
-      response = Response.json({ id: saved.id, submittedAt: saved.submitted_at }, { status: 201 });
+      response = await submitPlan(request, env);
+    } else if (path === '/api/submissions/config' && method === 'GET') {
+      response = Response.json({ turnstileSiteKey: botCheckState(env) === 'on' ? env.TURNSTILE_SITE_KEY : null });
     } else if (path === '/api/feedback' && method === 'POST') {
       const data = await readBody(request);
       if (data.botcheck) fail('The feedback could not be accepted.');
@@ -85,7 +143,7 @@ export async function handleDashboardRequest(request, env) {
       const user = await staffSession(request, env);
       if (!user) fail('Sign in with a staff account to open the dashboard.', 401);
       if (path === '/api/admin/session' && method === 'GET') {
-        response = Response.json({ user: publicUser(user), storage: env.DASHBOARD_DB ? 'connected' : 'unavailable' });
+        response = Response.json({ user: publicUser(user), storage: env.DASHBOARD_DB ? 'connected' : 'unavailable', safeguards: { botCheck: botCheckState(env) } });
       } else {
         const store = dashboardStore(env);
         if (method === 'DELETE' && /^\/api\/admin\/(?:submissions|feedback)\/[^/]+$/.test(path)) {
@@ -116,9 +174,13 @@ export async function handleDashboardRequest(request, env) {
           await store.reviewFeedback(id, data.status);
           response = Response.json({ id, status: data.status });
         } else if (path === '/api/admin/submissions' && method === 'GET') {
-          const range = dateRange(new URL(request.url).searchParams);
-          const rows = (await store.submissions(range.start, range.end)).map(deserialize);
-          response = Response.json({ submissions: rows, summary: summarizeSubmissions(rows), range: { from: range.from, to: range.to } });
+          const params = new URL(request.url).searchParams;
+          const range = dateRange(params);
+          const filters = submissionFilters(params);
+          const all = await store.submissions(range.start, range.end);
+          const rows = filterSubmissions(all, filters);
+          // Replaced plans stay readable in the list but never count in the summary.
+          response = Response.json({ submissions: rows.map(deserialize), summary: summarizeSubmissions(rows.filter(row => row.superseded_by == null).map(deserialize)), signals: submissionSignals(all), range: { from: range.from, to: range.to }, filters });
         } else if (path.startsWith('/api/admin/submissions/') && method === 'PATCH') {
           if (user.role !== 'admin') fail('Administrator access is required.', 403);
           const id = path.split('/').at(-1);
@@ -167,7 +229,7 @@ export async function handleDashboardRequest(request, env) {
       }
     }
   } catch (error) {
-    response = Response.json({ error: error.status ? error.message : 'The request could not be completed. Please try again.' }, { status: error.status || 500 });
+    response = Response.json({ error: error.status ? error.message : 'The request could not be completed. Please try again.', ...(error.status && error.code ? { code: error.code } : {}) }, { status: error.status || 500, headers: error.status ? error.headers : undefined });
   }
   response.headers.set('Cache-Control', 'private, no-store');
   response.headers.set('X-Robots-Tag', 'noindex, nofollow');

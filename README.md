@@ -25,6 +25,7 @@ You can run it on your own computer first (see [Local quick start](#local-quick-
 
 - **Explainer page.** A photo slideshow, plain-language overview cards (what is affected, who feels it, the Year 1 impact, what is not affected), department cards with short video playlists, a neutral summary of the amendment, a budget meeting schedule, FAQs and a sources list.
 - **Budget builder.** Residents choose specific services to cut (each with its net cost and a description of the service consequence) and potential new revenue (fixed options plus a millage slider). Live department totals and a remaining-target summary show progress toward the funding gap. A plan can be submitted once it closes the gap.
+- **Submission safeguards.** An optional Cloudflare Turnstile bot check, one counted plan per browser (a newer plan replaces the earlier one, which is kept as a record), a daily cap of plans per network, and refusal of plans from outside the allowed countries. Each plan keeps only a broad location category (local area, elsewhere in the state, outside the state, unknown) and a keyed network code, never the address. These deter and flag repeat and out-of-area plans; they do not verify identity or residency, and a determined person can still submit more than once. See [docs/staff-dashboard.md](docs/staff-dashboard.md#submission-safeguards) and, to change the settings, [CUSTOMIZING.md](CUSTOMIZING.md#14-submission-safeguards).
 - **Personalized sharing.** A postcard-style summary of the resident's plan with three color themes, selectable headlines and a flip side with the funding breakdown. Residents can save it as a PNG, use the device share sheet, or copy a link. Shared links open a page with personalized social preview metadata and a server-rendered 1200×630 preview image. See [docs/personalized-sharing.md](docs/personalized-sharing.md).
 - **Feedback.** A short "was this useful?" form with an optional comment.
 - **Privacy and public records page** at `/privacy`, readable even while the site is gated.
@@ -35,12 +36,14 @@ The site starts in **coming-soon mode**. Visitors see a branded holding page; in
 
 ### For staff: the dashboard at `/admin/`
 
-- **Overview:** submission count, average gap closed, participation over time, proportional department reductions, recent plans.
-- **Submissions:** search, filter, sort and open each saved plan; administrators mark plans reviewed or delete individual records.
+- **Overview:** submission count, average gap closed, participation over time, proportional department reductions, submission signals (plans by location, shared networks, replaced plans), recent plans.
+- **Location and network filters:** limit every view and export to one location category, or to one plan per network.
+- **Submissions:** search, filter, sort and open each saved plan, with location, shared-network and replaced labels; administrators mark plans reviewed or delete individual records.
 - **Reports and insights:** most selected cuts, revenue choices, department comparisons; **CSV export** and a printable **PDF report** for the selected dates, generated in the browser.
 - **Feedback:** ratings and comments with search, filters and CSV export.
 - **Manage users:** administrators add staff, set roles (administrator or read-only viewer), disable accounts and reset passwords.
 - **Site settings:** turn the coming-soon page on or off.
+- **Bot check warning:** every staff member sees a warning while the Turnstile bot check is off or only half configured.
 
 Dates in the dashboard, CSVs and PDFs use Eastern Time (`America/New_York`); records are stored in UTC. See [docs/staff-dashboard.md](docs/staff-dashboard.md).
 
@@ -91,6 +94,8 @@ Cloudflare Pages ── public/_routes.json sends every request through Function
                          staff_users, submissions, feedback, site_settings
 ```
 
+Plan submissions also pass through `server/submission-guard.js` (bot check, plan cookie, network code) and `src/submission-safeguards.js` (country and location rules, daily cap), and can call Cloudflare Turnstile's verification service when the bot check is on.
+
 - **Shared code.** Budget math (`src/cost-centers.js`), share-link parsing (`src/share-plan.js`), postcard drawing (`src/postcard.js`) and SEO text (`src/seo.js`) are plain ES modules used by both the browser and the server functions, so the server recomputes exactly what the resident saw.
 - **SEO at build time.** `vite.config.js` calls `src/seo.js` to write the page title, description, canonical URL, social tags, FAQ structured data, `robots.txt` and `sitemap.xml` into the built HTML.
 - **Local development without Cloudflare.** `vite.config.js` plugs the same access gate and dashboard API into the Vite dev server (`server/reviewer-vite.js`), backed by Node's built-in SQLite (`server/dashboard-local.js`), which mimics the D1 API. So `npm run dev` behaves like production for sign-in, submissions and the dashboard. The share routes and video range function run only in the Pages runtime (see [DEPLOYMENT.md](DEPLOYMENT.md#test-the-real-functions-runtime-locally)).
@@ -124,13 +129,14 @@ src/                       Browser code and shared modules
   share.js, share-plan.js, postcard.js   Share studio, share links, postcard drawing
   service-videos-data.js   Video titles, order and departments
   budget-meetings.js       Meeting schedule links to the city's public meeting portal
+  submission-safeguards.js Allowed countries, local area, home state, daily network cap, plan cookie length
   dashboard*.js, dashboard.css           Staff dashboard, reports, PDF, time handling
   analytics.js             Optional funnel events, sent only if a Google Analytics tag exists
   *.css                    Styles (civic-design.css is the theme layer)
 functions/                 Cloudflare Pages Functions (routes by file path)
   _middleware.js           Access gate on every request
   index.js                 Redirects old homepage share links to /share/
-  api/                     Submissions, feedback, staff API
+  api/                     Submissions (and the public bot check setting), feedback, staff API
   share/                   Personalized share page and PNG image
   assets/videos/[file].js  Byte-range video responses
 server/                    Server modules used by Functions and the Vite dev server
@@ -138,11 +144,13 @@ server/                    Server modules used by Functions and the Vite dev ser
   staff-auth.js            Staff password hashing, sessions, recovery administrator
   dashboard-api.js         Submission, feedback and staff API
   dashboard-store.js       SQL used against D1 (and local SQLite)
-  dashboard-local.js       Local SQLite stand-in for D1
+  dashboard-local.js       Local SQLite stand-in for D1; applies each migration once
+  submission-guard.js      Turnstile check, signed plan cookie, keyed network code
   site-settings.js         Reads the coming-soon setting (fails closed)
   reviewer-vite.js         Wires the gate and API into Vite
   result-image.js, svg-canvas.js         Server-rendered share image
-migrations/                D1 schema (applied to each database, and automatically to local SQLite)
+migrations/                D1 schema (applied to each database, and automatically to local SQLite);
+                           0003 adds the submission safeguard columns
 scripts/
   build-cloudflare.mjs     Cloudflare build: tests, Vite build, video preparation
   prepare-cloudflare.py    Re-encodes videos over 25 MiB for Pages
@@ -172,7 +180,7 @@ Edit `.env.local` and set:
 - `REVIEWER_PASSWORD`: any password you choose for local testing.
 - `REVIEWER_SESSION_SECRET`: a random value of at least 32 characters. One way to make one: `node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"`.
 
-`REVIEWER_USERNAME` defaults to `reviewer`. Leave `ADMIN_EMAIL` and `ADMIN_PASSWORD` empty.
+`REVIEWER_USERNAME` defaults to `reviewer`. Leave `ADMIN_EMAIL` and `ADMIN_PASSWORD` empty. Leave both `TURNSTILE_` keys empty too (the bot check is then off, and the dashboard says so), or use the Cloudflare test keys listed in `.env.example`.
 
 ```bash
 npm run dev
@@ -210,11 +218,12 @@ These details matter when you load your own budget.
 - **Catalog version.** `COST_CENTER_VERSION` in `src/cost-centers.js` is stored with every submission and share link. Change it whenever amounts or the meaning of an item change: older share links are then rejected instead of being reinterpreted with new numbers, and saved submissions keep their original snapshot.
 - **Interpreting results.** Submissions are plans, not unique residents and not a representative poll. Averages include plans with no cuts to a department; cut frequencies do not sum to 100% because one plan has many cuts. More in [docs/staff-dashboard.md](docs/staff-dashboard.md#collection-and-interpretation).
 
-`npm test` checks the catalog totals, exclusions, revenue math and share links. The tests read the same data and settings as the site rather than DeLand's figures, so they keep passing when you load your own data, and a failure points to a real problem (see [CUSTOMIZING.md](CUSTOMIZING.md#15-how-the-tests-follow-your-data)). The Cloudflare build runs the tests and stops if any fail.
+`npm test` checks the catalog totals, exclusions, revenue math and share links. The tests read the same data and settings as the site rather than DeLand's figures, so they keep passing when you load your own data, and a failure points to a real problem (see [CUSTOMIZING.md](CUSTOMIZING.md#16-how-the-tests-follow-your-data)). The Cloudflare build runs the tests and stops if any fail.
 
 ## Data handling
 
-- **Submissions** store the selected items, revenue choices, server-computed totals, the catalog version, a review status and a server timestamp. No name, contact details, address, property data or IP address is stored.
+- **Submissions** store the selected items, revenue choices, server-computed totals, the catalog version, a review status and a server timestamp. No name, contact details, address or property data is stored, and the IP address is not stored with the plan.
+- **Submission safeguards** add three fields to each plan: a broad location category (`local`, `state`, `outside` or `unknown`, from Cloudflare's approximate IP location; no city, postal code or coordinates), a network code (a keyed one-way HMAC of the client's IPv4 address or IPv6 /64 prefix, used for the daily cap and shared-network flags and never sent to the dashboard), and the ID of the newer plan that replaced it, if any. A signed, HTTP-only cookie named `budget_plan` remembers a browser's last plan for 180 days so that its next plan replaces it; the earlier plan is kept, not overwritten. When the bot check is on, Cloudflare Turnstile processes browser and connection signals during submission. Plans saved before these safeguards were added have no location or network information. These measures deter and flag repeat and out-of-area plans; they do not verify identity or residency. Details: [docs/staff-dashboard.md](docs/staff-dashboard.md#submission-safeguards).
 - **Feedback** stores a rating, an optional comment of up to 500 characters, a review status and a server timestamp.
 - **Retries are safe.** The browser generates a UUID for each submission and feedback response; retries with the same ID do not create duplicates, and reusing an ID for different content is rejected.
 - **Staff accounts** store a name, email, role and a salted PBKDF2-SHA256 password hash. Sign-in throttling briefly keeps IP addresses in memory.
@@ -225,7 +234,7 @@ These details matter when you load your own budget.
 
 - [CUSTOMIZING.md](CUSTOMIZING.md): everything city-specific and where it lives.
 - [DEPLOYMENT.md](DEPLOYMENT.md): Cloudflare setup from zero to a live site, updates and troubleshooting.
-- [docs/staff-dashboard.md](docs/staff-dashboard.md): dashboard features, storage, roles, metrics and how to read them.
+- [docs/staff-dashboard.md](docs/staff-dashboard.md): dashboard features, storage, roles, submission safeguards, metrics and how to read them.
 - [docs/reviewer-access.md](docs/reviewer-access.md): coming-soon mode, reviewer sign-in and session security.
 - [docs/personalized-sharing.md](docs/personalized-sharing.md): share links, social previews and server-rendered images.
 

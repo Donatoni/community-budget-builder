@@ -316,6 +316,64 @@ const gapValue = $("#gap-value");
 const submitBtn = $("#submit-btn");
 let budgetTargetMet = false;
 
+// -------------------- bot check (Cloudflare Turnstile, only when the site turns it on) --------------------
+// The setting is fetched once, when a resident first reaches the target. Tokens are single use,
+// so the widget is reset after every submit attempt and solves again in the background.
+const botCheck = { setup: null, widget: null, token: null, waiting: [] };
+function receiveBotToken(token) {
+  botCheck.token = token;
+  botCheck.waiting.splice(0).forEach(resolve => resolve(token));
+}
+function loadTurnstile() {
+  if (window.turnstile) return Promise.resolve(window.turnstile);
+  return new Promise((resolve, reject) => {
+    window.onBudgetTurnstileLoad = () => resolve(window.turnstile);
+    const script = document.createElement("script");
+    script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=onBudgetTurnstileLoad";
+    script.async = true;
+    script.onerror = () => { script.remove(); reject(new Error("The Turnstile script could not load.")); };
+    document.head.append(script);
+  });
+}
+function prepareBotCheck() {
+  botCheck.setup ??= fetch("/api/submissions/config", { cache: "no-store" })
+    .then(response => response.ok ? response.json() : Promise.reject(new Error(`Submission settings returned ${response.status}`)))
+    .then(async ({ turnstileSiteKey }) => {
+      if (!turnstileSiteKey) return;
+      const turnstile = await loadTurnstile();
+      botCheck.widget ??= turnstile.render("#bot-check", {
+        sitekey: turnstileSiteKey,
+        action: "submit-plan",
+        appearance: "interaction-only",
+        size: "flexible",
+        "response-field": false,
+        callback: receiveBotToken,
+        "before-interactive-callback": () => $("#bot-check").classList.add("is-interactive"),
+        "after-interactive-callback": () => $("#bot-check").classList.remove("is-interactive"),
+        "expired-callback": () => { botCheck.token = null; },
+        "error-callback": () => { botCheck.token = null; },
+      });
+    })
+    // Try again on the next attempt; the server still refuses a plan without a valid token.
+    .catch(error => { console.warn("The bot check could not start.", error); botCheck.setup = null; });
+  return botCheck.setup;
+}
+async function botCheckToken() {
+  await prepareBotCheck();
+  if (botCheck.widget == null) return undefined;
+  if (!botCheck.token) submitBtn.textContent = $("#bot-check").classList.contains("is-interactive") ? "Complete the security check…" : "Checking your browser…";
+  const token = botCheck.token || await new Promise(resolve => {
+    botCheck.waiting.push(resolve);
+    setTimeout(() => resolve(null), 60000);
+  });
+  botCheck.token = null;
+  return token || undefined;
+}
+function resetBotCheck() {
+  botCheck.token = null;
+  if (botCheck.widget != null) window.turnstile?.reset(botCheck.widget);
+}
+
 function renderBudget() {
   const plan = costCenterPlan(selectedCuts, selectedRevenue, revenueAdjustment.millageRate);
   values = plan.values;
@@ -364,6 +422,7 @@ function renderBudget() {
   if (met && !budgetTargetMet) {
     emphasize($(".builder-submit-card .mini-icon"));
     challengeTracker.targetMet();
+    if (SUBMIT_ENDPOINT) prepareBotCheck();
   }
   budgetTargetMet = met;
 
@@ -496,13 +555,28 @@ async function submitBudget(plan) {
   };
   try {
     if (SUBMIT_ENDPOINT) {
-      const response = await fetch(SUBMIT_ENDPOINT, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(20000),
-      });
-      if (!response.ok) throw new Error(`Submission returned ${response.status}`);
+      let response;
+      try {
+        const turnstileToken = await botCheckToken();
+        response = await fetch(SUBMIT_ENDPOINT, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...payload, turnstileToken }),
+          signal: AbortSignal.timeout(20000),
+        });
+      } finally { resetBotCheck(); }
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const refusals = {
+          "bot-check": "We could not confirm this plan was sent by a person, so it was not saved. Close this window and submit again. You can still share or download it.",
+          "rate-limited": "This network has reached today’s limit for plans, so this one was not saved. You can still share or download it.",
+          location: "Plans cannot be submitted from your current location, so this one was not saved. If you use a VPN, turn it off and try again. You can still share or download it.",
+        };
+        if (refusals[result.code]) return refusals[result.code];
+        throw new Error(`Submission returned ${response.status}`);
+      }
       challengeTracker.submitted();
-      return "Your priorities have been sent to the city.";
+      return result.replaced
+        ? "Your new plan has been sent to the city. It replaces the plan you sent earlier from this browser."
+        : "Your priorities have been sent to the city.";
     }
     const previous = JSON.parse(localStorage.getItem("deland-budget-submissions") || "[]");
     if (!Array.isArray(previous)) throw new Error("Invalid local submission history");

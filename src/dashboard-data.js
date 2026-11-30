@@ -1,5 +1,29 @@
 import { SERVICES } from './budget.js';
 import { dashboardDay, dashboardTimestamp } from './dashboard-time.js';
+import { HOME_REGION_CODE, SUBMISSION_AREAS } from './submission-safeguards.js';
+
+// Location filter values, in menu order. The API accepts exactly these.
+export const AREA_FILTERS = ['all', ...SUBMISSION_AREAS];
+// Labels follow the city's own state code from src/submission-safeguards.js.
+export function areaLabel(area) {
+  return { all: 'All locations', local: 'Local area', state: `Elsewhere in ${HOME_REGION_CODE}`, outside: `Outside ${HOME_REGION_CODE}` }[area] ?? 'Location unknown';
+}
+export const filtersActive = ({ area = 'all', unique = false } = {}) => area !== 'all' || Boolean(unique);
+export function describeFilters({ area = 'all', unique = false } = {}) {
+  return `Location: ${areaLabel(area)}. One plan per network: ${unique ? 'on' : 'off'}.`;
+}
+// The query string for GET /api/admin/submissions.
+export function submissionQuery({ from, to, area = 'all', unique = false }) {
+  return new URLSearchParams({ from, to, area, unique: unique ? '1' : '0' }).toString();
+}
+// The Submissions list: replaced plans appear only when the status filter is 'replaced'.
+export function filterPlanRows(rows, { status = 'all', search = '', sort = 'recent' } = {}) {
+  const term = search.trim().toLowerCase().replace(/^#/, '');
+  const matchesStatus = row => status === 'replaced' ? Boolean(row.supersededBy) : !row.supersededBy && (status === 'all' || status === row.status);
+  const gap = row => row.gapClosed ?? row.reduction;
+  return rows.filter(row => matchesStatus(row) && (!term || `${row.id} ${row.cuts.map(cut => `${cut.name} ${cut.serviceName}`).join(' ')} ${(row.revenues || []).map(item => item.name).join(' ')}`.toLowerCase().includes(term)))
+    .sort((a, b) => sort === 'reduction' ? gap(b) - gap(a) : sort === 'oldest' ? a.submittedAt.localeCompare(b.submittedAt) : b.submittedAt.localeCompare(a.submittedAt));
+}
 
 export function summarizeSubmissions(rows) {
   const count = rows.length;
@@ -51,7 +75,12 @@ export function csvCell(value) {
   if (/^[\s]*[=+@-]/.test(text)) text = `'${text}`;
   return `"${text.replaceAll('"', '""')}"`;
 }
-export function submissionsCSV(rows) {
-  const header = ['Submission ID', 'Submitted at (Eastern Time)', 'Review status', 'Catalog', 'Illustrative', 'Net service cuts ($)', 'Selected cuts', 'Potential revenue ($)', 'Gap closed ($)', 'Selected revenue options', ...SERVICES.map(service => `${service.name} retained ($)`)];
-  return '\ufeff' + [header, ...rows.map(row => [row.id, dashboardTimestamp(row.submittedAt), row.status, row.catalogVersion, row.illustrative, row.reduction, row.cuts.map(cut => cut.name).join('; '), row.revenue || 0, row.gapClosed ?? row.reduction, (row.revenues || []).map(item => item.name).join('; '), ...SERVICES.map(service => Math.round(row.budget[service.id] * 1e6))])].map(row => row.map(csvCell).join(',')).join('\r\n');
+// `notes` are [label, value] rows added after a blank row, like the sections of the report CSV.
+// The safeguard columns come last so existing spreadsheet references keep their places.
+// "Plans from the same network" is blank when no network was recorded.
+export function submissionsCSV(rows, notes = []) {
+  const header = ['Submission ID', 'Submitted at (Eastern Time)', 'Review status', 'Catalog', 'Illustrative', 'Net service cuts ($)', 'Selected cuts', 'Potential revenue ($)', 'Gap closed ($)', 'Selected revenue options', ...SERVICES.map(service => `${service.name} retained ($)`), 'Location', 'Plans from the same network', 'Replaced by'];
+  const lines = [header, ...rows.map(row => [row.id, dashboardTimestamp(row.submittedAt), row.status, row.catalogVersion, row.illustrative, row.reduction, row.cuts.map(cut => cut.name).join('; '), row.revenue || 0, row.gapClosed ?? row.reduction, (row.revenues || []).map(item => item.name).join('; '), ...SERVICES.map(service => Math.round(row.budget[service.id] * 1e6)), areaLabel(row.area), row.networkPlans ?? '', row.supersededBy ?? ''])];
+  if (notes.length) lines.push([], ...notes);
+  return '\ufeff' + lines.map(row => row.map(csvCell).join(',')).join('\r\n');
 }

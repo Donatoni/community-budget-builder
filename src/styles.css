@@ -1871,6 +1871,15 @@ input[type="range"]:focus-visible::-moz-range-thumb {
   gap: 10px;
 }
 
+/* Cloudflare Turnstile appears here only when a visitor must interact with it. */
+.bot-check {
+  max-width: 100%;
+}
+
+.bot-check.is-interactive {
+  margin-top: 12px;
+}
+
 /* Closing CTA and footer */
 .closing-cta {
   padding: 0 0 84px;

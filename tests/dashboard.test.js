@@ -7,8 +7,10 @@ import { authenticateStaff, staffCookie, clearStaffCookie, staffSession, hashPas
 import { reviewerGate } from '../server/reviewer-access.js';
 import { ALL_COST_CENTERS, COST_CENTER_VERSION, POTENTIAL_REVENUES } from '../src/cost-centers.js';
 import { SERVICES } from '../src/budget.js';
-import { summarizeSubmissions, submissionsCSV, csvCell } from '../src/dashboard-data.js';
-import { dashboardDate } from '../src/dashboard-time.js';
+import { summarizeSubmissions, submissionsCSV, csvCell, AREA_FILTERS, areaLabel, describeFilters, filtersActive, submissionQuery, filterPlanRows } from '../src/dashboard-data.js';
+import { createDashboardPDF, reportNotes } from '../src/dashboard-pdf.js';
+import { HOME_REGION_CODE, SUBMISSION_AREAS } from '../src/submission-safeguards.js';
+import { dashboardDate, dashboardDay, shiftDay } from '../src/dashboard-time.js';
 import { cents, sumCents, TARGET_CENTS, MILLAGE, CHECKBOX_REVENUES, noMillage, noRevenues, revenueCents, cutsReaching, LARGEST_FIRST } from './support/catalog.js';
 import { localDay, localMidnight } from './support/time-zone.js';
 
@@ -245,7 +247,8 @@ test('CSV retains dollars and neutralizes spreadsheet formulas and embedded quot
   const csv = submissionsCSV([{ id: 'id', submittedAt, status: 'new', catalogVersion: 'demo-1', illustrative: true, reduction: 5200000, cuts: [{ name: '=malicious' }], budget: Object.fromEntries(SERVICES.map(service => [service.id, 1.25])) }]);
   assert.ok(csv.startsWith('\ufeff'));
   const [header, line] = csv.slice(1).split('\r\n').map(text => [...text.matchAll(/"((?:[^"]|"")*)"/g)].map(match => match[1]));
-  assert.equal(header.length, 10 + SERVICES.length);
+  // Ten plan columns, one per department, then the three safeguard columns.
+  assert.equal(header.length, 13 + SERVICES.length);
   assert.equal(line.length, header.length);
   SERVICES.forEach((service, i) => assert.ok(header[10 + i].includes(service.name.replaceAll('"', '""')), service.name));
   // The timestamp is shown on the local calendar date of the configured zone.
@@ -253,6 +256,91 @@ test('CSV retains dollars and neutralizes spreadsheet formulas and embedded quot
   assert.ok(csv.includes('"5200000"'));
   assert.ok(csv.includes('"1250000"'));
   assert.ok(csv.includes('"\'=malicious"'));
+});
+
+const cells = text => [...text.matchAll(/"((?:[^"]|"")*)"/g)].map(match => match[1]);
+const budgetRow = (id, extra = {}) => ({ id, submittedAt: '2026-09-02T01:30:00Z', status: 'new', catalogVersion: 'demo-1', reduction: 100, cuts: [], budget: Object.fromEntries(SERVICES.map(service => [service.id, 1])), ...extra });
+
+test('plan CSV adds location, same-network and replaced-by columns and appends notes with the usual escaping', () => {
+  const replacement = crypto.randomUUID();
+  const rows = [
+    budgetRow('shared', { area: 'local', networkPlans: 3, supersededBy: replacement }),
+    budgetRow('legacy', { area: 'unknown', networkPlans: null, supersededBy: null }),
+    budgetRow('older-shape'),
+  ];
+  const csv = submissionsCSV(rows, [['Filters', '=HYPERLINK("x") "quoted"']]);
+  const lines = csv.slice(1).split('\r\n');
+  const header = cells(lines[0]);
+  assert.deepEqual(header.slice(-3), ['Location', 'Plans from the same network', 'Replaced by']);
+  assert.deepEqual(cells(lines[1]).slice(-3), [areaLabel('local'), '3', replacement]);
+  assert.deepEqual(cells(lines[2]).slice(-3), [areaLabel('unknown'), '', ''], 'no network recorded leaves the count blank');
+  assert.deepEqual(cells(lines[3]).slice(-3), ['Location unknown', '', ''], 'rows without safeguard fields still export');
+  for (const line of lines.slice(1, 4)) assert.equal(cells(line).length, header.length);
+  // One blank row, then the notes, escaped like every other cell.
+  assert.equal(lines[4], '');
+  assert.equal(lines[5], '"Filters","\'=HYPERLINK(""x"") ""quoted"""');
+  assert.equal(lines.length, 6);
+  assert.equal(submissionsCSV(rows).slice(1).split('\r\n').length, 4, 'no notes, no extra rows');
+  // Nothing shaped like a network hash (32 hex characters) is ever written.
+  assert.doesNotMatch(csv, /[0-9a-f]{32}/);
+});
+
+test('location labels and filter descriptions follow the configured home state', () => {
+  assert.deepEqual(AREA_FILTERS, ['all', ...SUBMISSION_AREAS]);
+  assert.deepEqual(AREA_FILTERS.map(areaLabel), ['All locations', 'Local area', `Elsewhere in ${HOME_REGION_CODE}`, `Outside ${HOME_REGION_CODE}`, 'Location unknown']);
+  assert.equal(areaLabel(undefined), 'Location unknown');
+  assert.equal(areaLabel('nearby'), 'Location unknown');
+  assert.equal(filtersActive(), false);
+  assert.equal(filtersActive({ area: 'all', unique: false }), false);
+  assert.equal(filtersActive({ area: 'local', unique: false }), true);
+  assert.equal(filtersActive({ area: 'all', unique: true }), true);
+  assert.equal(describeFilters({ area: 'all', unique: false }), 'Location: All locations. One plan per network: off.');
+  assert.equal(describeFilters({ area: 'outside', unique: true }), `Location: Outside ${HOME_REGION_CODE}. One plan per network: on.`);
+});
+
+test('the dashboard sends the location and network filters, and the API applies exactly those', async t => {
+  const env = environment(t), cookie = await cookieFor(env);
+  assert.equal(submissionQuery({ from: '2026-09-01', to: '2026-09-30', area: 'state', unique: true }), 'from=2026-09-01&to=2026-09-30&area=state&unique=1');
+  assert.equal(submissionQuery({ from: '2026-09-01', to: '2026-09-30' }), 'from=2026-09-01&to=2026-09-30&area=all&unique=0');
+  await call(env, null, '/api/submissions', 'POST', plan());
+  const to = dashboardDay(), from = shiftDay(to, -29);
+  for (const area of AREA_FILTERS) {
+    for (const unique of [false, true]) {
+      const response = await call(env, cookie, `/api/admin/submissions?${submissionQuery({ from, to, area, unique })}`);
+      assert.equal(response.status, 200, `${area} ${unique}`);
+      const data = await response.json();
+      assert.deepEqual(data.filters, { area, unique });
+      assert.ok(data.signals && data.signals.areas, 'signals come with every list');
+    }
+  }
+});
+
+test('the plan list hides replaced plans unless the Replaced status is chosen', () => {
+  const rows = [
+    budgetRow('a-new', { submittedAt: '2026-09-03T00:00:00Z', cuts: [{ name: 'Library hours', serviceName: 'Parks' }] }),
+    budgetRow('b-reviewed', { submittedAt: '2026-09-02T00:00:00Z', status: 'reviewed', reduction: 900 }),
+    budgetRow('c-replaced', { submittedAt: '2026-09-01T00:00:00Z', supersededBy: 'a-new', cuts: [{ name: 'Library hours', serviceName: 'Parks' }] }),
+    budgetRow('d-replaced-reviewed', { submittedAt: '2026-08-31T00:00:00Z', status: 'reviewed', supersededBy: 'b-reviewed' }),
+  ];
+  const ids = options => filterPlanRows(rows, options).map(row => row.id);
+  assert.deepEqual(ids(), ['a-new', 'b-reviewed']);
+  assert.deepEqual(ids({ status: 'new' }), ['a-new']);
+  assert.deepEqual(ids({ status: 'reviewed' }), ['b-reviewed']);
+  assert.deepEqual(ids({ status: 'replaced' }), ['c-replaced', 'd-replaced-reviewed']);
+  assert.deepEqual(ids({ search: 'library' }), ['a-new']);
+  assert.deepEqual(ids({ status: 'replaced', search: '#C-REP' }), ['c-replaced']);
+  assert.deepEqual(ids({ sort: 'oldest' }), ['b-reviewed', 'a-new']);
+  assert.deepEqual(ids({ sort: 'reduction' }), ['b-reviewed', 'a-new']);
+});
+
+test('the PDF report states the active filters in its notes', () => {
+  const summary = summarizeSubmissions([]);
+  const notes = reportNotes(summary, { area: 'local', unique: true });
+  assert.ok(notes.some(note => note.includes(describeFilters({ area: 'local', unique: true }))));
+  assert.ok(reportNotes(summary).some(note => note.includes(describeFilters())));
+  assert.ok(notes.some(note => /not proof/.test(note)));
+  const pdf = createDashboardPDF({ summary, range: { from: '2026-09-01', to: '2026-09-30' }, filters: { area: 'state', unique: false }, generatedAt: new Date('2026-09-30T12:00:00Z') });
+  assert.ok(pdf.getNumberOfPages() >= 2);
 });
 
 test('feedback validates ratings and comments, timestamps on server, and deduplicates retries', async t => {

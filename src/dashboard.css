@@ -82,3 +82,29 @@ button:disabled{cursor:not-allowed}.button:disabled:hover{filter:none}
 }
 
 @media(prefers-reduced-motion:reduce){.button{transition:none}}
+
+/* Submission safeguards: plan filters, signals, indicators and the bot check warning. */
+.plan-filters{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.filter-field,.filter-check{display:flex;align-items:center;gap:7px;font-weight:500}
+.filter-check{min-height:36px;cursor:pointer}
+.filter-check input{width:16px;height:16px;padding:0;margin:0;accent-color:var(--teal);cursor:pointer}
+.filter-status{display:flex;gap:11px;align-items:flex-start;border:1px solid #d6e1ea;border-radius:8px;background:#f2f6fa;padding:13px 18px;margin-bottom:var(--section-gap)}
+.filter-status svg{color:#3d6789;width:17px;flex-shrink:0;margin-top:2px}
+.filter-status p{font-size:11px;margin:0;color:#3d5a6f}.filter-status strong{font-weight:600;color:#203e52}
+.report-stack>.filter-status{margin:0}
+.badge.signal{color:#7a5514;background:#fdf3df;border:1px solid #efdcb5}
+.badge.replaced{color:#5d6d76;background:#f1f4f6;border:1px dashed #a7b4bb}
+td .badge+.badge,.detail-meta .badge+.badge{margin-left:2px}
+.signals-panel{margin-bottom:var(--section-gap)}
+.signal-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
+.signal-groups h3{font-size:11px;color:#425e6d;margin-bottom:6px}
+.signal-list{margin:0;display:grid}
+.signal-list>div{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid #edf1f3;font-size:11px}
+.signal-list>div:last-child{border-bottom:0}
+.signal-list dt{color:#566d79}.signal-list dd{margin:0;font-weight:600;font-variant-numeric:tabular-nums}
+.safeguard-warning{display:flex;gap:10px;align-items:flex-start;margin:0 0 18px}
+.safeguard-warning svg{width:17px;height:17px;flex-shrink:0;margin-top:1px}
+.safeguard-warning.urgent{background:#fdecea;color:#8a2c2c;border-color:#efc4c0}
+.detail-replaced{margin:16px 0 0;padding:13px 16px;border:1px dashed #a7b4bb;border-radius:7px;background:#f6f8f9;font-size:11px;line-height:1.7;color:#44606e}
+.detail-id{font-size:10px;color:var(--muted);overflow-wrap:anywhere}
+@media(max-width:680px){.signal-groups{grid-template-columns:1fr;gap:14px}.plan-filters{width:100%}.filter-field{flex:1}.filter-field select{flex:1}}

@@ -10,9 +10,9 @@ This site was built for the City of DeLand, Florida, to explain how Florida's Am
 - Work from top to bottom. The most visible changes come first; the budget data and the technical items come later.
 - Every path is relative to the repository root. "Search for" means use your editor's find (or `grep`) for that exact text.
 - Line numbers are given where the files are stable. They can drift by a few lines as you edit, so trust the search string over the number.
-- Tick the boxes as you go. When you are done, run the commands in [Find what is left](#16-find-what-is-left) to catch stragglers, then run `npm test`. The tests read your data and settings, so they should pass without edits; [section 15](#15-how-the-tests-follow-your-data) explains what they check and the few rules your data must meet.
+- Tick the boxes as you go. When you are done, run the commands in [Find what is left](#17-find-what-is-left) to catch stragglers, then run `npm test`. The tests read your data and settings, so they should pass without edits; [section 16](#16-how-the-tests-follow-your-data) explains what they check and the few rules your data must meet.
 
-**Who does what.** Sections 1 to 6 are mostly copy, photos and contact details, so communications staff can do them (with someone comfortable editing HTML). Sections 7 to 15 involve JavaScript and should go to your web developer or IT staff.
+**Who does what.** Sections 1 to 6 are mostly copy, photos and contact details, so communications staff can do them (with someone comfortable editing HTML). Sections 7 to 16 involve JavaScript and should go to your web developer or IT staff.
 
 **Gather these first:** your logo or seal, favicon, a 1200 by 630 social image, hero photos, any department videos, your budget spreadsheet (one net cost per service), the list of potential revenue options, your meeting schedule and meeting portal, social media links, your privacy policy and public records contact details, and your site's final web address.
 
@@ -31,9 +31,10 @@ This site was built for the City of DeLand, Florida, to explain how Florida's Am
 11. [Staff dashboard, PDF report and time zone](#11-staff-dashboard-pdf-report-and-time-zone)
 12. [Colors and fonts](#12-colors-and-fonts)
 13. [Add your own analytics](#13-add-your-own-analytics)
-14. [Internal names you may want to rename](#14-internal-names-you-may-want-to-rename)
-15. [How the tests follow your data](#15-how-the-tests-follow-your-data)
-16. [Find what is left](#16-find-what-is-left)
+14. [Submission safeguards](#14-submission-safeguards)
+15. [Internal names you may want to rename](#15-internal-names-you-may-want-to-rename)
+16. [How the tests follow your data](#16-how-the-tests-follow-your-data)
+17. [Find what is left](#17-find-what-is-left)
 
 ---
 
@@ -123,11 +124,12 @@ This page is written around Florida public records law and DeLand's own policies
 | 8 | Meta description | `name="description"` |
 | 30 | "Last updated" date (both the visible text and `datetime`) | `privacy-date` |
 | 43 | Paragraph about the CivicClerk meeting portal (see [section 9](#9-public-meetings-civicclerk)) | `CivicClerk` |
-| 48 | Hosting provider (Cloudflare) | `hosted by Cloudflare` |
-| 50 | Link to the city's general privacy policy | `deland.org/privacy` |
-| 66 | Florida records retention wording | `Florida public-records` |
-| 67 | City Clerk contact: public records page link, phone number (`tel:+13866267130`, shown as `386-626-7130`) and mailing address (`120 S Florida Avenue, DeLand, FL 32720`) | `Public-Records-Request`, `386-626-7130` |
-| 78 | Footer: city name and city privacy policy link | `launch-footer` |
+| 46 to 53 | Submission safeguards: bot check, plan cookie, network code and location categories, which name Florida and the United States (see [section 14](#14-submission-safeguards)) | `id="safeguards"` |
+| 57 | Hosting provider (Cloudflare) | `hosted by Cloudflare` |
+| 59 | Link to the city's general privacy policy | `deland.org/privacy` |
+| 76 | Florida records retention wording | `Florida public-records` |
+| 77 | City Clerk contact: public records page link, phone number (`tel:+13866267130`, shown as `386-626-7130`) and mailing address (`120 S Florida Avenue, DeLand, FL 32720`) | `Public-Records-Request`, `386-626-7130` |
+| 88 | Footer: city name and city privacy policy link | `launch-footer` |
 
 ### Other contact details and legal notices
 
@@ -161,7 +163,7 @@ Everything below is in [index.html](index.html), in page order. Dollar amounts h
 | Feedback (`#feedback`) | 536 to 548 | Generic; review the wording |
 | Share studio (`#share-modal`) | 569 to 615 | "Share your DeLand." (line 586), the three headline buttons `data-share-headline="0"` to `"2"` (line 594 to 598; they must match `HEADLINES` in [src/postcard.js](src/postcard.js)), canvas and image `aria-label`/`alt` text mentioning DeLand and "five department" |
 
-One more hand-typed copy of the target lives in JavaScript: [src/main.js](src/main.js) line 347, `"You’ve reached the $5.2M target."` and `"Your goal: close a $5.2M gap."`. The other gap numbers on the page are calculated from `REDUCTION_TARGET_M`.
+One more hand-typed copy of the target lives in JavaScript: [src/main.js](src/main.js) line 405, `"You’ve reached the $5.2M target."` and `"Your goal: close a $5.2M gap."`. The other gap numbers on the page are calculated from `REDUCTION_TARGET_M`.
 
 > Tip: search [index.html](index.html), [src/main.js](src/main.js) and [src/seo.js](src/seo.js) for `5.2`, `8.8`, `2.6M`, `54`, `42`, `41.99` and `FY 2` to find every hand-typed figure and fiscal year.
 
@@ -380,7 +382,7 @@ A negative `totalCostCenter` means the service earns more than it costs; the bui
 
 ### Text that repeats the numbers
 
-These are typed by hand and must agree with your data: the hero, overview, service card totals and builder text in [index.html](index.html) ([section 4](#4-home-page-copy-section-by-section)), the target strings in [src/main.js](src/main.js) line 347, the FAQ answer in [src/seo.js](src/seo.js), the "FY 26/27" labels on the postcard ([src/postcard.js](src/postcard.js)) and in the PDF report footnote ([src/dashboard-pdf.js](src/dashboard-pdf.js) line 70).
+These are typed by hand and must agree with your data: the hero, overview, service card totals and builder text in [index.html](index.html) ([section 4](#4-home-page-copy-section-by-section)), the target strings in [src/main.js](src/main.js) line 405, the FAQ answer in [src/seo.js](src/seo.js), the "FY 26/27" labels on the postcard ([src/postcard.js](src/postcard.js)) and in the PDF report footnote ([src/dashboard-pdf.js](src/dashboard-pdf.js) line 20).
 
 ### Changing the number of departments
 
@@ -452,15 +454,15 @@ The staff dashboard is at `/admin/`. Staff accounts, roles and the database are 
 
 | File | Line | What |
 | --- | --- | --- |
-| [admin/index.html](admin/index.html) | 7, 8, 15, 16, 42, 46, 48, 53 | Theme color, `<title>`, sidebar wordmark and seal, "BUILD YOUR DELAND" label, placeholder avatar letter `D` (`#avatar`, replaced by the signed-in person's initials), top bar, page description, footer |
-| [src/dashboard.js](src/dashboard.js) | 34 | Overview page description "See how people are shaping their DeLand budget." |
-| [src/dashboard.js](src/dashboard.js) | 129 | Browser tab title suffix `| City of DeLand` |
-| [src/dashboard.js](src/dashboard.js) | 220, 235 | Download names `deland-report-...pdf` and `deland-...csv` |
-| [src/dashboard.js](src/dashboard.js) | 231 | Report CSV heading "Build Your DeLand ... submission analytics" |
-| [src/dashboard-pdf.js](src/dashboard-pdf.js) | 5 | PDF colors `navy`, `teal`, `muted` (RGB) |
-| [src/dashboard-pdf.js](src/dashboard-pdf.js) | 15 | PDF document properties: title, `author: 'City of DeLand'`, `creator: 'Build Your DeLand'` |
-| [src/dashboard-pdf.js](src/dashboard-pdf.js) | 70 | Footnote naming the FY 2026/27 workbook |
-| [src/dashboard-pdf.js](src/dashboard-pdf.js) | 82 and 83 | Page header `'CITY OF DELAND'` and `'BUILD YOUR DELAND / COMMUNITY INSIGHTS'` |
+| [admin/index.html](admin/index.html) | 7, 8, 15, 16, 42, 46, 48, 54 | Theme color, `<title>`, sidebar wordmark and seal, "BUILD YOUR DELAND" label, placeholder avatar letter `D` (`#avatar`, replaced by the signed-in person's initials), top bar, page description, footer |
+| [src/dashboard.js](src/dashboard.js) | 41 | Overview page description "See how people are shaping their DeLand budget." |
+| [src/dashboard.js](src/dashboard.js) | 149 | Browser tab title suffix `| City of DeLand` |
+| [src/dashboard.js](src/dashboard.js) | 248, 269 | Download names `deland-report-...pdf` and `deland-...csv` |
+| [src/dashboard.js](src/dashboard.js) | 259 | Report CSV heading "Build Your DeLand ... submission analytics" |
+| [src/dashboard-pdf.js](src/dashboard-pdf.js) | 6 | PDF colors `navy`, `teal`, `muted` (RGB) |
+| [src/dashboard-pdf.js](src/dashboard-pdf.js) | 29 | PDF document properties: title, `author: 'City of DeLand'`, `creator: 'Build Your DeLand'` |
+| [src/dashboard-pdf.js](src/dashboard-pdf.js) | 20 | Footnote naming the FY 2026/27 workbook |
+| [src/dashboard-pdf.js](src/dashboard-pdf.js) | 91 and 92 | Page header `'CITY OF DELAND'` and `'BUILD YOUR DELAND / COMMUNITY INSIGHTS'` |
 | [src/dashboard.css](src/dashboard.css) | 2 | Dashboard colors (`--navy`, `--teal`, `--muted`, `--line`, `--blue`) |
 
 The PDF uses the built-in Helvetica font and has no logo, so there is no image to replace.
@@ -470,7 +472,7 @@ The PDF uses the built-in Helvetica font and has no logo, so there is no image t
 Dashboard dates, reporting days, date filters, CSV files and PDF reports all use **Eastern Time**. Records are stored in UTC, so changing the zone does not change any data, only how it is grouped and shown. The tests check day boundaries against whatever zone you set; the daylight saving test is skipped for zones without daylight saving time, such as `America/Phoenix`.
 
 - [ ] Change `DASHBOARD_TIME_ZONE` in [src/dashboard-time.js](src/dashboard-time.js) (line 1, `'America/New_York'`) to your zone's standard name, for example `'America/Chicago'`, `'America/Denver'`, `'America/Phoenix'` or `'America/Los_Angeles'`. It is used by the dashboard in the browser and by [server/dashboard-api.js](server/dashboard-api.js) for reporting day boundaries.
-- [ ] Replace the words "Eastern Time", which are typed separately: [admin/index.html](admin/index.html) line 53 (`#updated-label`), [src/dashboard.js](src/dashboard.js) lines 67, 80, 148, 149, 181, 228 and 231, [src/dashboard-data.js](src/dashboard-data.js) line 55 (CSV column heading), and [src/dashboard-pdf.js](src/dashboard-pdf.js) line 14.
+- [ ] Replace the words "Eastern Time", which are typed separately: [admin/index.html](admin/index.html) line 54 (`#updated-label`), [src/dashboard.js](src/dashboard.js) lines 84, 101, 121, 135, 172, 173, 209, 236, 256, 259 and 266, [src/dashboard-data.js](src/dashboard-data.js) line 82 (CSV column heading), and [src/dashboard-pdf.js](src/dashboard-pdf.js) line 28.
 
 The meetings code ([section 9](#9-public-meetings-civicclerk)) does not use this setting.
 
@@ -531,15 +533,43 @@ Notes:
 
 ---
 
-## 14. Internal names you may want to rename
+## 14. Submission safeguards
+
+[src/submission-safeguards.js](src/submission-safeguards.js) holds the rules for who may submit a plan and how often. The server applies them to every plan, and the staff dashboard uses `HOME_REGION_CODE` for its location labels ("Elsewhere in FL", "Outside FL"). DeLand's values are the worked example. The bot check has no setting in this file: it is turned on by two Cloudflare secrets (see [DEPLOYMENT.md](DEPLOYMENT.md#turn-on-the-bot-check)). How staff should read the results is in [docs/staff-dashboard.md](docs/staff-dashboard.md#submission-safeguards).
+
+| Line | Name | What it does | How to choose a value |
+| --- | --- | --- | --- |
+| 8 | `ALLOWED_COUNTRIES` | Two-letter country codes (ISO 3166-1, for example `'US'`) that may submit plans. A plan from a network that Cloudflare places in any other country is refused with a message suggesting the resident turn off their VPN. Cloudflare reports Tor as `'T1'`, so Tor is refused unless you list it. A plan with no known country is allowed. **An empty list, `[]`, allows every country.** | `['US']` for a US government. Add codes only if you expect real participation from abroad, for example a border community. |
+| 10 | `HOME_REGION_CODE` | Your state, as the subdivision code without the country (`'FL'`). A plan that is not local but is placed in this state counts as "Elsewhere in FL"; any other known location counts as "Outside FL". | Your state's two-letter postal abbreviation, for example `'GA'` or `'TX'`; for US states it matches Cloudflare's region code. |
+| 12 | `LOCAL_POSTAL_CODES` | ZIP codes that count as the local area. | Every ZIP code that covers your jurisdiction, as strings (keep leading zeros, for example `'02108'`). `[]` relies on the radius alone. |
+| 14 | `LOCAL_CENTER` | The center point of the local area, in decimal degrees. | A central point such as city hall or the county courthouse. Latitude is positive north; longitude is negative west of Greenwich, so every US value is negative. |
+| 15 | `LOCAL_RADIUS_MILES` | A plan placed within this many miles of `LOCAL_CENTER` also counts as local, even when its ZIP code is not on the list. | IP location is often wrong at the ZIP code level: a home connection is frequently placed at the provider's hub in a nearby city. The radius exists to catch those plans. Start with your jurisdiction's width plus 10 to 20 miles (DeLand uses 25). A larger radius counts more neighbors as local; a smaller one counts more residents as "Elsewhere". |
+| 19 | `NETWORK_DAILY_LIMIT` | The most plans accepted from one network (one IPv4 address, or one IPv6 /64) in any rolling 24 hours, counting replaced plans. Further plans are refused until the oldest one is a day old. | DeLand uses 10. **Raise it for towns with a large college campus, a military base, or many residents behind shared networks** (public libraries, apartment Wi-Fi, and mobile carriers that put many phones behind one address). Lowering it makes repeat submissions slower but blocks more legitimate shared networks. |
+| 21 | `BROWSER_RECEIPT_DAYS` | How long the browser's plan cookie lasts. A new plan from the same browser within this time replaces the earlier one, which is kept as a record but not counted. | 180 days covers a budget season. A shorter time means a resident who returns later is counted twice. |
+
+Notes:
+
+- Changes take effect on the next deployment. They do not change plans already saved: each plan keeps the location category it was given when it arrived.
+- The tests in [tests/submission-safeguards.test.js](tests/submission-safeguards.test.js) read these values, so they keep passing with your settings.
+- These safeguards deter and flag repeat and out-of-area plans. They do not verify identity or residency, and a determined person can still submit more than once.
+- The privacy page describes the safeguards in plain words, in [public/privacy.html](public/privacy.html) section `#safeguards`. It names Florida and the United States; change them to match `HOME_REGION_CODE` and `ALLOWED_COUNTRIES`. If you empty `ALLOWED_COUNTRIES`, delete the sentence about plans from outside the United States. If you do not turn on the bot check, delete the "Bot check" paragraph. The location wording in the staff dashboard and PDF comes from `HOME_REGION_CODE` automatically.
+
+- [ ] Countries, home state, local ZIP codes, center and radius set for your area
+- [ ] Network limit suits your community's shared networks
+- [ ] Privacy page `#safeguards` section matches your settings
+
+---
+
+## 15. Internal names you may want to rename
 
 Visitors never see these, so renaming is optional. Each one is safe to leave.
 
 | File | Locator | What it is | Note |
 | --- | --- | --- | --- |
-| [src/main.js](src/main.js) | `deland-budget-submissions` (lines 507 and 510), `deland-feedback-completed` (line 643) | Browser storage keys | Renaming only forgets earlier visits' local markers |
+| [src/main.js](src/main.js) | `deland-budget-submissions` (lines 581 and 584), `deland-feedback-completed` (line 717) | Browser storage keys | Renaming only forgets earlier visits' local markers |
 | [server/reviewer-access.js](server/reviewer-access.js) | `COOKIE` (line 3), `deland_reviewer` | Reviewer sign-in cookie | Renaming signs everyone out. Keep it different from the staff cookie. |
 | [server/staff-auth.js](server/staff-auth.js) | `COOKIE` (line 4), `deland_staff` | Staff sign-in cookie | Same |
+| [server/submission-guard.js](server/submission-guard.js) | `RECEIPT_COOKIE` (line 6), `budget_plan` | Plan cookie that lets a browser's newer plan replace its earlier one | Renaming means each browser's next plan is saved as a new plan instead of replacing its earlier one. [tests/submission-safeguards.test.js](tests/submission-safeguards.test.js) checks this name, so change it there too. |
 | [src/share.js](src/share.js), [src/dashboard.js](src/dashboard.js) | `my-deland`, `deland-report`, `deland-` | Downloaded file names | Visible in residents' and staff's downloads folders. Use letters, digits, dots, hyphens or underscores. |
 | [vite.config.js](vite.config.js) | `deland-static-seo` | Build plugin name | |
 | [scripts/verify-sharing.mjs](scripts/verify-sharing.mjs) | `'fire-ems'` (line 14) | Sample cut id used by the share check script | Use an id that exists in your catalog |
@@ -547,11 +577,11 @@ Visitors never see these, so renaming is optional. Each one is safe to leave.
 
 ---
 
-## 15. How the tests follow your data
+## 16. How the tests follow your data
 
 Run `npm test` after each round of changes. The deployment build also runs the tests and stops if any fail.
 
-The tests do not contain DeLand's figures. They read the same data and settings the site uses (the source rows, the catalog, `SERVICES`, `REDUCTION_TARGET_M`, `COST_CENTER_VERSION`, the revenue options, `seo`, `DASHBOARD_TIME_ZONE`, the meeting settings, the cookie names and the download names) and compare the code's results with totals and dates they work out separately, in whole cents and with the browser's own time-zone rules. So when you change the things this guide lists, the tests should keep passing with no edits. **A failing test means something in your data or code needs attention; fix that rather than the test.**
+The tests do not contain DeLand's figures. They read the same data and settings the site uses (the source rows, the catalog, `SERVICES`, `REDUCTION_TARGET_M`, `COST_CENTER_VERSION`, the revenue options, `seo`, `DASHBOARD_TIME_ZONE`, the submission safeguard settings, the meeting settings, the cookie names and the download names) and compare the code's results with totals and dates they work out separately, in whole cents and with the browser's own time-zone rules. So when you change the things this guide lists, the tests should keep passing with no edits. **A failing test means something in your data or code needs attention; fix that rather than the test.**
 
 ### What they check
 
@@ -565,7 +595,8 @@ The tests do not contain DeLand's figures. They read the same data and settings 
 | [tests/seo.test.js](tests/seo.test.js) | `seo.url` is a clean HTTPS address; canonical and social tags, FAQs and structured data agree; robots and sitemap rules; the social image exists and is a JPEG, 1200 by 630, under 500 KB |
 | [tests/budget-meetings.test.js](tests/budget-meetings.test.js) | The portal query asks for your category on your dates; the matcher picks the meeting at `BUDGET_MEETING_START`, ignores test events and other boards, and links nothing when unsure; your schedule's dates are valid and in order |
 | [tests/dashboard-time.test.js](tests/dashboard-time.test.js) | Reporting days start at local midnight in `DASHBOARD_TIME_ZONE`; timestamps show local time; daylight saving days are 23 and 25 hours long |
-| [tests/dashboard.test.js](tests/dashboard.test.js) | The server recalculates every submission and ignores totals sent by the browser; retries, conflicts and limits; sign-in, sessions and staff roles; day boundaries in your time zone; CSV safety |
+| [tests/dashboard.test.js](tests/dashboard.test.js) | The server recalculates every submission and ignores totals sent by the browser; retries, conflicts and limits; sign-in, sessions and staff roles; day boundaries in your time zone; CSV safety, including the location, same-network and replaced-by columns; location labels built from `HOME_REGION_CODE`; the dashboard's Location and One plan per network filters; replaced plans hidden from the list; the filters stated in the PDF |
+| [tests/submission-safeguards.test.js](tests/submission-safeguards.test.js) | Location categories from your `LOCAL_POSTAL_CODES`, `LOCAL_CENTER`, `LOCAL_RADIUS_MILES` and `HOME_REGION_CODE`; countries outside `ALLOWED_COUNTRIES` refused; the bot check off, half configured and on; a newer plan from the same browser replacing the earlier one; the `NETWORK_DAILY_LIMIT` cap; the network code never leaving the server; the dashboard's area and network filters; the local migration runner |
 | [tests/reviewer-access.test.js](tests/reviewer-access.test.js) | The reviewer gate, sign-in, session expiry and the public files allowed before sign-in |
 | [tests/analytics.test.js](tests/analytics.test.js), [tests/video-ranges.test.js](tests/video-ranges.test.js) | Analytics events and video seeking; not city-specific |
 
@@ -595,7 +626,7 @@ The tests also check a few fixed interface phrases that come from the code rathe
 
 ---
 
-## 16. Find what is left
+## 17. Find what is left
 
 When you think you are done, list every remaining mention of DeLand, its county, its web addresses and its accounts. In a Git checkout:
 
