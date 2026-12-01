@@ -3,7 +3,13 @@ export function dashboardStore(env) {
   const db = env.DASHBOARD_DB;
   if (!db) throw Object.assign(new Error('Submission storage is not configured. Please contact the site administrator.'), { status: 503 });
   return {
-    deleteSubmission: id => db.prepare('DELETE FROM submissions WHERE id = ?').bind(id).run(),
+    // One atomic step: the plan this one replaced inherits this plan's own replacement, then the
+    // row is removed. Deleting a current plan therefore brings the plan it replaced back into the
+    // counts, and deleting a plan in the middle of a chain keeps the chain intact.
+    deleteSubmission: id => db.batch([
+      db.prepare('UPDATE submissions SET superseded_by = (SELECT superseded_by FROM submissions WHERE id = ?) WHERE superseded_by = ?').bind(id, id),
+      db.prepare('DELETE FROM submissions WHERE id = ?').bind(id),
+    ]),
     deleteFeedback: id => db.prepare('DELETE FROM feedback WHERE id = ?').bind(id).run(),
     setting: key => db.prepare('SELECT value FROM site_settings WHERE key = ?').bind(key).first(),
     setSetting: (key, value) => db.prepare('INSERT INTO site_settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(key, value).run(),

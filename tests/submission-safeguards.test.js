@@ -343,15 +343,62 @@ test('admin list filters by area and network, reports signals, and keeps replace
     assert.ok(result.error);
   }
 
-  // Deleting the newer plan leaves the older one replaced; nothing is resurrected.
+  // Deleting the newer plan brings the plan it replaced back into the counts.
   const cookie = await staff(env);
   assert.equal((await handleDashboardRequest(request(`/api/admin/submissions/${a2.id}`, { method: 'DELETE', cookie }), env)).status, 200);
-  assert.equal((await row(env, a1.id)).superseded_by, a2.id);
+  assert.equal((await row(env, a1.id)).superseded_by, null);
   const after = (await admin(env)).data;
-  assert.equal(after.summary.count, 5);
-  assert.equal(after.signals.superseded, 1);
+  assert.equal(after.submissions.length, 6);
+  assert.equal(after.summary.count, 6);
+  assert.equal(after.signals.superseded, 0);
   assert.equal((await handleDashboardRequest(request(`/api/admin/submissions/${a1.id}`, { method: 'DELETE', cookie }), env)).status, 200);
   assert.equal((await admin(env)).data.submissions.length, 5);
+});
+
+test('deleting a plan passes its place to the plan it replaced, wherever it sits in the chain', async t => {
+  const env = environment(t);
+  const send = async cookie => {
+    await new Promise(resolve => setTimeout(resolve, 3));
+    const body = plan();
+    const response = await submit(env, body, { ip: '192.0.2.30', cookie });
+    assert.equal(response.status, 201);
+    return { id: body.id, cookie: receipt(response) };
+  };
+  const remove = async id => handleDashboardRequest(request(`/api/admin/submissions/${id}`, { method: 'DELETE', cookie: await staff(env) }), env);
+  const pointer = async item => (await row(env, item.id)).superseded_by;
+  // One browser sends three plans in a row; another browser sends one of its own.
+  const first = await send();
+  const second = await send(first.cookie);
+  const third = await send(second.cookie);
+  const other = await send();
+  assert.deepEqual([await pointer(first), await pointer(second), await pointer(third)], [second.id, third.id, null]);
+  assert.equal((await admin(env)).data.summary.count, 2);
+
+  // Deleting an already replaced plan: nothing new is counted, and its place stays empty.
+  assert.equal((await remove(first.id)).status, 200);
+  assert.deepEqual([await pointer(second), await pointer(third)], [third.id, null]);
+  assert.equal((await admin(env)).data.summary.count, 2);
+
+  // A fresh chain: the middle plan goes, and the oldest now points at the newest.
+  const fourth = await send(third.cookie);
+  assert.deepEqual([await pointer(second), await pointer(third), await pointer(fourth)], [third.id, fourth.id, null]);
+  assert.equal((await remove(third.id)).status, 200);
+  assert.deepEqual([await pointer(second), await pointer(fourth)], [fourth.id, null]);
+  assert.equal((await admin(env)).data.summary.count, 2);
+
+  // The newest goes, so the plan it replaced counts again. The other browser's plan is untouched.
+  assert.equal((await remove(fourth.id)).status, 200);
+  assert.equal(await pointer(second), null);
+  assert.equal(await pointer(other), null);
+  const { data } = await admin(env);
+  assert.deepEqual(data.submissions.map(item => item.id).sort(), [second.id, other.id].sort());
+  assert.equal(data.summary.count, 2);
+  assert.equal(data.signals.superseded, 0);
+
+  // Deleting a plan that replaced nothing changes no other row.
+  assert.equal((await remove(other.id)).status, 200);
+  assert.equal(await pointer(second), null);
+  assert.equal((await remove(other.id)).status, 404);
 });
 
 test('the local migration runner applies each file once and upgrades an existing database', t => {

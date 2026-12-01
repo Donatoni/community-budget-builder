@@ -233,7 +233,10 @@ function openDelete(kind, id) {
   if (!row) return;
   state.deleting = { kind, id };
   $('#delete-title').textContent = kind === 'feedback' ? 'Delete feedback?' : 'Delete submission?';
-  $('#delete-description').textContent = `Delete ${kind === 'feedback' ? 'feedback' : 'submission'} #${id.slice(0, 8).toUpperCase()}, received ${date(row.submittedAt || row.submitted_at, { year: 'numeric', hour: '2-digit', minute: '2-digit' })} Eastern Time?`;
+  // Deleting a counted plan brings the plan it replaced back into the counts; say so before it happens.
+  const restored = kind === 'submissions' && !row.supersededBy ? state.rows.filter(item => item.supersededBy === id) : [];
+  const restoredNote = restored.length ? ` The plan it replaced (${restored.map(item => `#${item.id.slice(0, 8).toUpperCase()}`).join(', ')}) will be counted again. Delete that plan too if it should not count.` : '';
+  $('#delete-description').textContent = `Delete ${kind === 'feedback' ? 'feedback' : 'submission'} #${id.slice(0, 8).toUpperCase()}, received ${date(row.submittedAt || row.submitted_at, { year: 'numeric', hour: '2-digit', minute: '2-digit' })} Eastern Time?${restoredNote}`;
   $('#delete-error').hidden = true; $('#confirm-delete').disabled = false;
   $('#delete-dialog').showModal();
 }
